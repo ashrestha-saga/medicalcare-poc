@@ -192,6 +192,18 @@ export interface CapturedArticleDTO {
   serviceOnly: true;
 }
 
+/** Active § 6 MPSB appointment on a site (null fields when none). */
+export interface SiteMpsbDTO {
+  id: string | null;
+  personName: string;
+  functionalEmail: string | null;
+  /** ISO date YYYY-MM-DD */
+  appointedFrom: string | null;
+  appointedTo: string | null;
+  publishedAt: string | null;
+  documentRef: string | null;
+}
+
 export interface SiteDTO {
   id: string;
   name: string;
@@ -205,6 +217,15 @@ export interface SiteDTO {
   areas: { id: string; name: string }[];
   /** Devices mapped via areas under this site. */
   deviceCount: number;
-  /** Current § 6 safety officer appointment status when enriched. */
-  mpsbStatus?: "appointed" | "missing";
+  /**
+   * § 6 MPSB status when enriched:
+   * - appointed: published appointment
+   * - crucial: headcount &gt; threshold, no published appointment (commissioning-critical)
+   * - missing: no published appointment, headcount at/under threshold or unknown
+   */
+  mpsbStatus?: "appointed" | "crucial" | "missing";
+  /** Latest headcount for the site (detail/edit). */
+  headcount?: number | null;
+  /** Active MPSB appointment (detail/edit). */
+  mpsb?: SiteMpsbDTO | null;
 }

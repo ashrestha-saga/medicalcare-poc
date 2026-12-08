@@ -1,8 +1,7 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import type { ShopOrdersSummaryDTO } from "@/interfaces";
-import type { ShopOrdersFilter } from "@/components/hooks/shop-orders/useShopOrdersList";
+import type { ShopOrdersFilter, ShopOrdersSummaryDTO } from "@/interfaces";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 

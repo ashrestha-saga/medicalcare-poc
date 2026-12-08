@@ -428,16 +428,37 @@ export const shopOrderService = {
     return rows.map(toOrderRequestDTO);
   },
 
-  async listShopOrders(tenantId: string, limit = 500) {
-    const rows = await prisma.orderRequest.findMany({
-      where: { tenantId },
-      include: { items: true },
-      orderBy: { createdAt: "desc" },
-      take: limit,
-    });
+  async listShopOrders(
+    tenantId: string,
+    opts?: { filter?: "all" | "ordered" | "shipped" | "failed"; limit?: number },
+  ) {
+    const limit = opts?.limit ?? 500;
+    const filter = opts?.filter ?? "all";
+    const where: Prisma.OrderRequestWhereInput = { tenantId };
+    if (filter === "ordered") where.externalState = "ordered";
+    else if (filter === "shipped") where.externalState = "shipped";
+    else if (filter === "failed") {
+      where.externalState = { in: ["failed", "cancelled", "expired"] };
+    }
+
+    const [rows, groups] = await Promise.all([
+      prisma.orderRequest.findMany({
+        where,
+        include: { items: true },
+        orderBy: { createdAt: "desc" },
+        take: limit,
+      }),
+      // Tenant-wide summary (unfiltered) so cards stay correct past the list page size.
+      prisma.orderRequest.groupBy({
+        by: ["externalState"],
+        where: { tenantId },
+        _count: { _all: true },
+      }),
+    ]);
+
     const orders = await withDeviceLinks(tenantId, rows.map(toOrderRequestDTO));
     const summary = {
-      total: orders.length,
+      total: 0,
       ordered: 0,
       submitting: 0,
       intent: 0,
@@ -445,14 +466,16 @@ export const shopOrderService = {
       failed: 0,
       other: 0,
     };
-    for (const o of orders) {
-      const state = o.externalState ?? "intent";
-      if (state === "ordered") summary.ordered += 1;
-      else if (state === "submitting") summary.submitting += 1;
-      else if (state === "intent") summary.intent += 1;
-      else if (state === "shipped") summary.shipped += 1;
-      else if (state === "failed" || state === "cancelled" || state === "expired") summary.failed += 1;
-      else summary.other += 1;
+    for (const g of groups) {
+      const n = g._count._all;
+      summary.total += n;
+      const state = g.externalState;
+      if (state === "ordered") summary.ordered += n;
+      else if (state === "submitting") summary.submitting += n;
+      else if (state === "intent") summary.intent += n;
+      else if (state === "shipped") summary.shipped += n;
+      else if (state === "failed" || state === "cancelled" || state === "expired") summary.failed += n;
+      else summary.other += n;
     }
     return { orders, summary };
   },

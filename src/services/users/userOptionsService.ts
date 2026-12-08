@@ -33,6 +33,7 @@ export const userOptionsService = {
       "inventory:update",
       "requests:create",
       "incidents:manage",
+      "locations:update",
     );
 
     const roles =

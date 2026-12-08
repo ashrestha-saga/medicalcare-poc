@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { CreateOrderRequestDTO, CreateOrderRequestResult } from "@/interfaces";
 import type { SubmitShopOrderResult } from "@/interfaces/shop";
 import { api, ApiError, NetworkError, isOffline, newClientId } from "@/lib/http/apiClient";
@@ -71,6 +71,11 @@ export function useShopOrderFlow(opts: {
     setFlow("idle");
     setPin("");
   }, []);
+
+  // Cart/note mutations rotate orderIdempotencyKey — drop pending intent so checkout creates a fresh OR.
+  useEffect(() => {
+    setPendingRef(null);
+  }, [orderKey]);
 
   const submitToShop = useCallback(
     async (reference: string, pinValue?: string) => {
@@ -180,6 +185,15 @@ export function useShopOrderFlow(opts: {
       toast.error("Please select a shop delivery address.");
       return;
     }
+    // Cart unchanged after a failed submit → same key / pending OR; retry submit only.
+    if (pendingRef) {
+      if (opts.hasSubUsers) {
+        setFlow("pin");
+        return;
+      }
+      await submitToShop(pendingRef);
+      return;
+    }
     const subject = currentSubject({ resolution, captured });
     const deviceId =
       opts.deviceInstanceId?.trim() ||
@@ -228,6 +242,7 @@ export function useShopOrderFlow(opts: {
     resolution,
     captured,
     orderKey,
+    pendingRef,
     resolvedDeliveryText,
     orderNote,
     cart,

@@ -1,16 +1,17 @@
-import { requireTenantContext, withTenantStore } from "@/lib/auth/tenantContext";
+import { requireActingContext, withTenantStore } from "@/lib/auth/tenantContext";
 import { errorResponse } from "@/lib/errors";
 import { userOptionsQuerySchema } from "@/schemas/userOptions";
 import { userOptionsService } from "@/services/users/userOptionsService";
 
 /**
  * GET /api/users/options?role(s)=device_admin&active=true&q=
- * Picklist for inventarize / inventory — not full users:view admin.
+ * Picklist for inventarize / inventory / MPSB — not full users:view admin.
+ * Acting partners (X-Acting-Tenant-Id) can load clinic users when permitted.
  */
 export async function GET(req: Request) {
   let correlationId: string | undefined;
   try {
-    const ctx = await requireTenantContext(req);
+    const ctx = await requireActingContext(req);
     return await withTenantStore(ctx, async () => {
       correlationId = ctx.correlationId;
       const url = new URL(req.url);

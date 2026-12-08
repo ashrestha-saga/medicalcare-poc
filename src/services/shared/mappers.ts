@@ -653,7 +653,9 @@ export function toSiteDTO(row: {
   deliveryAddress: string | null;
   stateCode?: string | null;
   areas: { id: string; name: string; _count?: { instances: number } }[];
-  mpsbStatus?: "appointed" | "missing";
+  mpsbStatus?: "appointed" | "crucial" | "missing";
+  headcount?: number | null;
+  mpsb?: SiteDTO["mpsb"];
 }): SiteDTO {
   return {
     id: row.id,
@@ -665,5 +667,7 @@ export function toSiteDTO(row: {
     areas: row.areas.map((a) => ({ id: a.id, name: a.name })),
     deviceCount: row.areas.reduce((sum, a) => sum + (a._count?.instances ?? 0), 0),
     ...(row.mpsbStatus ? { mpsbStatus: row.mpsbStatus } : {}),
+    ...(row.headcount !== undefined ? { headcount: row.headcount } : {}),
+    ...(row.mpsb !== undefined ? { mpsb: row.mpsb } : {}),
   };
 }

@@ -619,7 +619,7 @@ Flow: wizard answers → `deriveDuties` (TS, no silent rewrite after freeze) →
 
 **Key fields:** `purpose` (`parts` \| `device`), optional `deviceInstanceId` / `serviceRequestId` / `shopConnectionId`, `externalState` (`intent` → `submitting` → `ordered` / `failed` / …), `externalOrderRef` / `externalOrderId`, `submitKey` (shop Idempotency-Key), `orderedByName`, `netTotalFromSource` + `currency`, `priceBreakdownJson`, `lastSubmitError`, `deliveryAddress` / optional `deliverySiteId`.
 
-**In the app:** Primary path is `/shop?device=` (scan / Parts / inventory bridge). Create intent `POST /api/order-requests` → optional PIN → `POST …/submit`. Success UI snapshots reference + shop ref + lines. Management: `/shop-orders` (summary cards → `?filter=ordered|shipped|failed`) and `/shop-orders/[reference]` (+ `OrderStatusEvent`). Manual-capture subjects cannot order parts (`serviceOnly`).
+**In the app:** Primary path is `/shop?device=` (scan / Parts / inventory bridge). Create intent `POST /api/order-requests` → optional PIN → `POST …/submit`. Success UI snapshots reference + shop ref + lines. Management: `/shop-orders` (summary cards → server `?filter=ordered|shipped|failed`; tenant-wide summary) and `/shop-orders/[reference]` (+ `OrderStatusEvent`). Manual-capture subjects cannot order parts (`serviceOnly`).
 
 #### OrderItem
 
@@ -971,10 +971,13 @@ Offline replay rules: 2xx remove · 409 mark synced · 400/404/422 keep with err
 |---|---|---|
 | `POST /api/jobs/due-dates` | Advance `DeviceDuty.notifyStage`, write `DutyReminder` | `Authorization: Bearer $CRON_SECRET` |
 | `POST /api/jobs/dispatch-outbox` | Retry failed dispatch via `DispatchOutbox` | same |
+| `POST /api/jobs/due-date-assign` | Chunked auto-assign → soft hand-off + outbox queue; re-call while `hasMore` | same |
 
 Scripts: `npx tsx scripts/runDueDateReminders.ts`, `npx tsx scripts/runDispatchOutbox.ts`.
 
-Schedule both URLs from external cron (e.g. every 15 minutes). Failed dispatch targets are enqueued automatically (`enqueue-on-failure`).
+**Due-date auto-assign:** gated by `Tenant.featureFlags.autoAssignDuties` (optional `autoAssignHorizonDays`, default 7). Partner resolution: `Tenant.defaultExecutorOrgId` → else exactly one live external executor. Idempotency key `auto-due-assign:{dutyId}:{dueYmd}`. Chunked pages (~100) + ~30s budget; soft `handed_off` then enqueue enabled channels to `DispatchOutbox` (first delivery and retries via outbox worker). Response `hasMore` → scheduler re-invokes until false for backlog catch-up.
+
+Schedule job URLs from external cron (e.g. every 15 minutes for outbox; daily for due-dates / due-date-assign, with assign retries while `hasMore`). Failed dispatch targets are enqueued automatically (`enqueue-on-failure`); auto-assign also enqueues targets up front.
 
 ### SCH uniqueness
 

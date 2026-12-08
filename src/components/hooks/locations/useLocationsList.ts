@@ -8,11 +8,11 @@ import { useQueryParam, useSyncQueryParams } from "@/lib/navigation/searchParams
 import { invalidateSites } from "@/components/hooks/location/useSites";
 import { toast } from "@/store/toastStore";
 
-export type MpsbFilter = "missing" | "appointed" | null;
+export type MpsbFilter = "all" | "missing" | "crucial" | "appointed";
 
 function parseMpsb(raw: string | null): MpsbFilter {
-  if (raw === "missing" || raw === "appointed") return raw;
-  return null;
+  if (raw === "missing" || raw === "crucial" || raw === "appointed") return raw;
+  return "all";
 }
 
 export function useLocationsList() {
@@ -45,7 +45,7 @@ export function useLocationsList() {
 
   const setMpsb = useCallback(
     (next: MpsbFilter) => {
-      sync({ mpsb: next });
+      sync({ mpsb: next === "all" ? null : next });
     },
     [sync],
   );
@@ -63,7 +63,7 @@ export function useLocationsList() {
         const nextQ = override?.q ?? q;
         const nextMpsb = override?.mpsb !== undefined ? override.mpsb : mpsb;
         if (nextQ.trim()) sp.set("q", nextQ.trim());
-        if (nextMpsb) sp.set("mpsb", nextMpsb);
+        if (nextMpsb && nextMpsb !== "all") sp.set("mpsb", nextMpsb);
         const qs = sp.toString();
         const res = await api<{ sites: SiteDTO[] }>(`/api/sites${qs ? `?${qs}` : ""}`);
         setSites(res.sites);

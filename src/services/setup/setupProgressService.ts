@@ -5,6 +5,7 @@ import type {
   SetupStepId,
   SetupStepStatus,
 } from "@/interfaces/setup";
+import { MPSB_HEADCOUNT_THRESHOLD } from "@/constants/mpsb";
 import { requirePermission } from "@/lib/auth/tenantContext";
 import { prisma } from "@/lib/prisma";
 import { countMissingConstancyCadences } from "@/services/constancy/missingCadenceMetrics";
@@ -17,9 +18,6 @@ export type {
   SetupStepId,
   SetupStepStatus,
 } from "@/interfaces/setup";
-
-/** MPSB threshold: regularly more than 20 employees → appointment required. */
-const MPSB_HEADCOUNT = 20;
 
 function todayUtc(): Date {
   const n = new Date();
@@ -58,7 +56,7 @@ export const setupProgressService = {
     let mpsbOffen = 0;
     for (const site of sites) {
       const head = site.headcounts[0]?.headcount ?? 0;
-      if (head <= MPSB_HEADCOUNT) continue;
+      if (head <= MPSB_HEADCOUNT_THRESHOLD) continue;
       const appt = site.safetyOfficerAppointments[0];
       if (!appt || !appt.publishedAt) mpsbOffen += 1;
     }
@@ -186,7 +184,7 @@ export const setupProgressService = {
       status: personenOk ? "ok" : "open",
       whyKey: mpsbOffen ? "personenMpsbOpen" : "personenOk",
       whyParams: mpsbOffen ? { count: mpsbOffen } : { count: activeStaff },
-      href: mpsbOffen ? "/locations?mpsb=missing" : "/users",
+      href: mpsbOffen ? "/locations?mpsb=crucial" : "/users",
     });
 
     // 3 Traägerschaft

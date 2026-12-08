@@ -89,13 +89,27 @@ export function LocationsTable({ list }: LocationsTableProps) {
   return (
     <>
       <div className="space-y-3" data-testid="locations-list">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2" role="tablist" aria-label={tFilters("mpsbFiltersAria")}>
           <Button
             type="button"
             size="sm"
+            role="tab"
+            aria-selected={list.mpsb === "all"}
+            variant={list.mpsb === "all" ? "default" : "outline"}
+            className={cn("h-8")}
+            onClick={() => list.setMpsb("all")}
+            data-testid="locations-mpsb-all"
+          >
+            {tFilters("mpsbAll")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            role="tab"
+            aria-selected={list.mpsb === "missing"}
             variant={list.mpsb === "missing" ? "default" : "outline"}
             className={cn("h-8")}
-            onClick={() => list.setMpsb(list.mpsb === "missing" ? null : "missing")}
+            onClick={() => list.setMpsb("missing")}
             data-testid="locations-mpsb-missing"
           >
             {tFilters("mpsbMissing")}
@@ -103,9 +117,23 @@ export function LocationsTable({ list }: LocationsTableProps) {
           <Button
             type="button"
             size="sm"
+            role="tab"
+            aria-selected={list.mpsb === "crucial"}
+            variant={list.mpsb === "crucial" ? "default" : "outline"}
+            className={cn("h-8")}
+            onClick={() => list.setMpsb("crucial")}
+            data-testid="locations-mpsb-crucial"
+          >
+            {tFilters("mpsbCrucial")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            role="tab"
+            aria-selected={list.mpsb === "appointed"}
             variant={list.mpsb === "appointed" ? "default" : "outline"}
             className={cn("h-8")}
-            onClick={() => list.setMpsb(list.mpsb === "appointed" ? null : "appointed")}
+            onClick={() => list.setMpsb("appointed")}
             data-testid="locations-mpsb-appointed"
           >
             {tFilters("mpsbAppointed")}

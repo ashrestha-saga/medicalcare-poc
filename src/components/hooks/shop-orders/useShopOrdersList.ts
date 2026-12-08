@@ -1,11 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { OrderRequestDTO, ShopOrdersListResponse, ShopOrdersSummaryDTO } from "@/interfaces";
+import { useCallback, useEffect, useState } from "react";
+import type {
+  OrderRequestDTO,
+  ShopOrdersFilter,
+  ShopOrdersListResponse,
+  ShopOrdersSummaryDTO,
+} from "@/interfaces";
 import { api, ApiError } from "@/lib/http/apiClient";
 import { useQueryParam, useSyncQueryParams } from "@/lib/navigation/searchParams";
 
-export type ShopOrdersFilter = "all" | "ordered" | "shipped" | "failed";
+export type { ShopOrdersFilter };
 
 const FILTERS: ShopOrdersFilter[] = ["all", "ordered", "shipped", "failed"];
 
@@ -22,15 +27,6 @@ const EMPTY_SUMMARY: ShopOrdersSummaryDTO = {
 function parseFilter(raw: string | null): ShopOrdersFilter {
   if (raw && FILTERS.includes(raw as ShopOrdersFilter)) return raw as ShopOrdersFilter;
   return "all";
-}
-
-function matchesFilter(order: OrderRequestDTO, filter: ShopOrdersFilter): boolean {
-  if (filter === "all") return true;
-  const state = order.externalState ?? "intent";
-  if (filter === "ordered") return state === "ordered";
-  if (filter === "shipped") return state === "shipped";
-  // failed card buckets failed / cancelled / expired (same as server summary)
-  return state === "failed" || state === "cancelled" || state === "expired";
 }
 
 export function useShopOrdersList() {
@@ -59,7 +55,8 @@ export function useShopOrdersList() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api<ShopOrdersListResponse>("/api/shop-orders");
+      const qs = filter === "all" ? "" : `?filter=${encodeURIComponent(filter)}`;
+      const res = await api<ShopOrdersListResponse>(`/api/shop-orders${qs}`);
       setOrders(res.orders);
       setSummary(res.summary);
     } catch (e) {
@@ -69,19 +66,14 @@ export function useShopOrdersList() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [filter]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const filteredOrders = useMemo(
-    () => orders.filter((o) => matchesFilter(o, filter)),
-    [orders, filter],
-  );
-
   return {
-    orders: filteredOrders,
+    orders,
     summary,
     loading,
     error,

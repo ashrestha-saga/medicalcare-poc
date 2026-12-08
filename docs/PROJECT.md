@@ -251,11 +251,13 @@ Route handlers under `src/app/api/`:
 | `GET` | `/api/devices/[id]/shop-articles` | Legacy/compat device + accessories bundle |
 | `GET` | `/api/shop/articles/[oxid]` | Article detail + variants (lazy on Add when parent has variants) |
 | `GET` | `/api/shop/account` | Shop account / delivery addresses |
-| `GET` | `/api/shop-orders` | Management list + summary buckets |
+| `GET` | `/api/shop-orders` | Management list + summary; optional `?filter=ordered\|shipped\|failed` |
 | `GET` | `/api/shop-orders/[reference]` | Order detail + status events |
 | `POST` | `/api/order-requests/[reference]/submit` | PIN-gated shop checkout |
 | `POST` | `/api/jobs/orders/poll`, `/api/jobs/orders/expire` | CRON status poll / intent expiry |
+| `POST` | `/api/jobs/due-date-assign` | Chunked auto-assign due/overdue duties → soft hand-off + outbox queue; re-call while `hasMore` (`CRON_SECRET`) |
 | `GET`/`PATCH` | `/api/settings/dispatch-targets` | List executor channels (`settings:view`); enable/disable (`settings:smtp`) |
+| `GET`/`PATCH` | `/api/settings/due-date-auto-assign` | Enable flag, horizon days, default partner (`settings:view` / `settings:smtp`) |
 | `GET`/`POST` | `/api/oxid/token`, `GET` `/api/oxid/categories` |
 | `GET` | `/api/health` |
 
@@ -380,12 +382,12 @@ Sticky cart (right on wide layouts), delivery address from `GET /api/shop/accoun
 - Prefer shop `az_catalog_nr` as `articleNumber` (not `oxartnum` like `VA-305880`).
 - Checkout body sends orderable artnum only (`orderableArtnum` strips a leading `VA-`); do not send OXID object id as artnum.
 - Verify lines landed in the remote basket; map `BELOW_MIN_ORDER_VALUE` to a 422 `ShopError` (UI must meet shop minimum, typically ≥ 100 €).
-- Cart change after a failed submit rotates the client idempotency key so a new intent is not blocked by 409.
+- Cart or note change rotates `orderIdempotencyKey` (and clears any pending OR) so a new intent is not blocked by 409; unchanged cart retries submit on the same OR.
 
 **Management list (`/shop-orders`)**
 
-- Summary cards (total / ordered / shipped / failed) filter the table client-side; active filter in `?filter=` (`ordered` \| `shipped` \| `failed`; toggle again → all).
-- Failed bucket = `failed` \| `cancelled` \| `expired` (same as server summary). Counts stay unfiltered.
+- Summary cards (total / ordered / shipped / failed) drive `GET /api/shop-orders?filter=` (`ordered` \| `shipped` \| `failed`; toggle again → all). Server applies the state filter (failed = `failed` \| `cancelled` \| `expired`); list page size remains capped (default 500).
+- Summary counts are **tenant-wide** (`groupBy externalState`), not scoped to the filtered page.
 
 ### Client submit path
 
@@ -412,6 +414,10 @@ Shop intents use the same offline queue for **create**; **submit** is online-onl
 Failures on one target do not roll back others. Export content for mail is built in `serviceDispatchExport.ts`.
 
 **Settings → Dispatch channels:** `GET`/`PATCH` `/api/settings/dispatch-targets` (`DispatchChannelsPanel`). Ensures `O-INT` and a default mail target per active executor; clinic admins with `settings:smtp` can toggle `enabled` without editing endpoints.
+
+**Settings → Due-date auto-assign:** `GET`/`PATCH` `/api/settings/due-date-auto-assign` (`DueDateAutoAssignPanel`). Writes `Tenant.featureFlags.autoAssignDuties` / `autoAssignHorizonDays` and `Tenant.defaultExecutorOrgId`. Flag is off until enabled here; cron `POST /api/jobs/due-date-assign` only acts when on.
+
+**Due-date assign job (backlog-safe):** Pages of ~100 duties per clinic with a ~30s time budget. Each duty: create request → allocate default partner → soft `handed_off` → enqueue enabled `DispatchTarget`s to `DispatchOutbox` (no sync mail/API). Response includes `hasMore` / `timedOut` / `queuedOutbound`. Scheduler should re-POST until `hasMore` is false (same-day catch-up after enable), and run `POST /api/jobs/dispatch-outbox` frequently so channels deliver and promote to `transmitted`.
 
 **Soft transmit:** Missing or disabled channels do **not** block `POST …/transmit` — the assignment is still handed off (`transmittedAt` set). The response may include `warning` for the UI toast. Hard failure only when an enabled channel is attempted and fails.
 

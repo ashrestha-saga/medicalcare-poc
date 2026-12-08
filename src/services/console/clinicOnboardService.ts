@@ -640,6 +640,7 @@ export const clinicOnboardService = {
               personName: mpsbName,
               functionalEmail: contactEmail || null,
               appointedFrom: validFrom,
+              publishedAt: validFrom,
             },
           });
         }

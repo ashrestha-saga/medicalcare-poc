@@ -82,7 +82,7 @@ export function ShopSettingsPanel() {
 
           {status.canManage ? (
             <>
-              <div className="p-settings__form" style={{ display: "grid", gap: 10, marginTop: 12 }}>
+              <div className="p-settings__form">
                 <div className="p-field">
                   <label htmlFor="shop-base-url">{t("shopBaseUrl")}</label>
                   <input
@@ -125,10 +125,10 @@ export function ShopSettingsPanel() {
                 </div>
               </div>
 
-              <div className="p-settings__actions" style={{ marginTop: 12 }}>
+              <div className="p-settings__actions">
                 <button
                   type="button"
-                  className="p-cta ghost"
+                  className="p-cta"
                   disabled={busy || !form.shopBaseUrl.trim() || !form.clientId.trim()}
                   onClick={() => void saveConfig()}
                   data-testid="shop-save-config"
@@ -138,7 +138,7 @@ export function ShopSettingsPanel() {
                 {status.status !== "connected" ? (
                   <button
                     type="button"
-                    className="p-cta"
+                    className="p-cta ghost"
                     disabled={busy || !status.configured}
                     onClick={() => void connect()}
                     data-testid="oxid-connect"

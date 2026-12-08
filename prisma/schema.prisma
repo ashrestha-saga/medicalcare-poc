@@ -491,6 +491,11 @@ model Tenant {
   setupDismissedAt    DateTime?
   /** Feature toggles e.g. `{ "repairs": true, "radiation_dguv": true, "importProvisionalDuties": true }`. */
   featureFlags        Json?
+  /**
+   * Preferred partner ExecutorOrg for due-date auto-assign cron.
+   * Must be an active external executor for this tenant; validated in the job (no FK — avoids cycles).
+   */
+  defaultExecutorOrgId String?
   createdAt           DateTime                 @default(now())
   users               User[]
   sites               Site[]

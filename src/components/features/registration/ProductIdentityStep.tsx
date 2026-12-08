@@ -141,15 +141,16 @@ export function ProductIdentityStep({
             />
           </div>
 
-          <div className="p-reg__actions">
+          <div className="p-reg__manual">
+            <p className="p-reg__manual-label">{t("notInCatalogTitle")}</p>
             <button
               type="button"
-              className="p-reg__back"
+              className="p-cta ghost"
               disabled={busy}
               onClick={() => onStartManual()}
               data-testid="registration-manual-new"
             >
-              {t("notInCatalog")}
+              {t("notInCatalogRegister")}
             </button>
           </div>
         </div>
@@ -162,7 +163,7 @@ export function ProductIdentityStep({
             {linked ? (
               <button
                 type="button"
-                className="p-reg__back"
+                className="p-cta ghost"
                 disabled={busy}
                 onClick={onClearLinkedModel}
                 data-testid="registration-change-model"
@@ -172,7 +173,7 @@ export function ProductIdentityStep({
             ) : (
               <button
                 type="button"
-                className="p-reg__back"
+                className="p-cta ghost"
                 disabled={busy}
                 onClick={onClearLinkedModel}
                 data-testid="registration-back-lookup"

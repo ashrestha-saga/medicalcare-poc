@@ -115,6 +115,9 @@ export function useLocationsColumns(actions: LocationsTableActions): ColumnDef<S
           if (status === "appointed") {
             return <Badge variant="success">{t("mpsbAppointed")}</Badge>;
           }
+          if (status === "crucial") {
+            return <Badge variant="destructive">{t("mpsbCrucial")}</Badge>;
+          }
           return <Badge variant="warning">{t("mpsbMissing")}</Badge>;
         },
         meta: { className: "w-[1%] whitespace-nowrap" },

@@ -3,7 +3,7 @@ import { errorResponse } from "@/lib/errors";
 import { createSiteSchema } from "@/schemas/site";
 import { locationService } from "@/services/location/locationService";
 
-/** GET /api/sites?q=&mpsb=missing|appointed — tenant sites + areas (auth). */
+/** GET /api/sites?q=&mpsb=missing|crucial|appointed — tenant sites + areas (auth). */
 export async function GET(req: Request) {
   let correlationId: string | undefined;
   try {
@@ -13,7 +13,10 @@ export async function GET(req: Request) {
       const params = new URL(req.url).searchParams;
       const q = params.get("q") ?? undefined;
       const mpsbRaw = params.get("mpsb");
-      const mpsb = mpsbRaw === "missing" || mpsbRaw === "appointed" ? mpsbRaw : undefined;
+      const mpsb =
+        mpsbRaw === "missing" || mpsbRaw === "crucial" || mpsbRaw === "appointed"
+          ? mpsbRaw
+          : undefined;
       const sites =
         q || mpsb
           ? await locationService.list(ctx, { q, mpsb })

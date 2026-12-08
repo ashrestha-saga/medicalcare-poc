@@ -107,6 +107,8 @@ export interface OrderRequestDTO {
   statusEvents?: OrderStatusEventDTO[];
 }
 
+export type ShopOrdersFilter = "all" | "ordered" | "shipped" | "failed";
+
 export interface ShopOrdersSummaryDTO {
   total: number;
   ordered: number;
@@ -119,6 +121,7 @@ export interface ShopOrdersSummaryDTO {
 
 export interface ShopOrdersListResponse {
   orders: OrderRequestDTO[];
+  /** Tenant-wide counts (not scoped to the active filter / page). */
   summary: ShopOrdersSummaryDTO;
 }
 

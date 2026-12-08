@@ -61,6 +61,14 @@ function freshForm(): ServiceFormState {
   };
 }
 
+/** Stable cart fingerprint for rotate-on-change (mirrors order intent items). */
+function cartSig(cart: CartItemDTO[]): string {
+  return [...cart]
+    .map((c) => `${c.part.articleNumber}:${c.quantity}`)
+    .sort()
+    .join("|");
+}
+
 export const useRequestStore = create<RequestState>()((set) => ({
   form: freshForm(),
   cart: [],
@@ -82,9 +90,30 @@ export const useRequestStore = create<RequestState>()((set) => ({
     })),
   resetForm: () => set({ form: freshForm() }),
 
-  addPart: (part, qty = 1) => set((s) => ({ cart: addToCart(s.cart, part, qty) })),
-  setPartQty: (partId, qty) => set((s) => ({ cart: setQuantity(s.cart, partId, qty) })),
-  removePart: (partId) => set((s) => ({ cart: removeFromCart(s.cart, partId) })),
-  setOrderNote: (note) => set({ orderNote: note }),
+  // Cart / note are part of the order fingerprint — rotate the idempotency key on real changes
+  // so a later createIntent is not blocked by 409 after a failed submit.
+  addPart: (part, qty = 1) =>
+    set((s) => {
+      const cart = addToCart(s.cart, part, qty);
+      if (cartSig(cart) === cartSig(s.cart)) return s;
+      return { cart, orderIdempotencyKey: newClientId() };
+    }),
+  setPartQty: (partId, qty) =>
+    set((s) => {
+      const cart = setQuantity(s.cart, partId, qty);
+      if (cartSig(cart) === cartSig(s.cart)) return s;
+      return { cart, orderIdempotencyKey: newClientId() };
+    }),
+  removePart: (partId) =>
+    set((s) => {
+      const cart = removeFromCart(s.cart, partId);
+      if (cartSig(cart) === cartSig(s.cart)) return s;
+      return { cart, orderIdempotencyKey: newClientId() };
+    }),
+  setOrderNote: (note) =>
+    set((s) => {
+      if (s.orderNote === note) return s;
+      return { orderNote: note, orderIdempotencyKey: newClientId() };
+    }),
   resetCart: () => set({ cart: [], orderNote: "", orderIdempotencyKey: newClientId() }),
 }));
