@@ -1,5 +1,6 @@
 import type { PartnerContext } from "@/interfaces/session";
 import type {
+  ConsoleClinicAutoAssignDTO,
   ConsoleClinicDTO,
   ConsoleClinicDetailDTO,
   ConsoleClinicListDTO,
@@ -25,6 +26,7 @@ import {
   dispositionDisplayState,
   nextDispositionDisplayState,
 } from "@/services/console/dispositionService";
+import { buildAutoAssignSnapshot } from "@/services/console/partnerAutoAssignSettingsService";
 import { syncContractScopeGrantsFromTokens } from "@/services/contracts/contractScopeService";
 import {
   ensureExecutorForContract,
@@ -128,6 +130,7 @@ function toDetail(
     siteNames: extras.siteNames,
     staff: extras.staff,
     assignments: extras.assignments,
+    autoAssign: extras.autoAssign,
   };
 }
 
@@ -280,6 +283,8 @@ export const clinicOnboardService = {
               code: true,
               operatingModel: true,
               institutionOrgId: true,
+              featureFlags: true,
+              defaultExecutorOrgId: true,
               sites: {
                 select: {
                   id: true,
@@ -440,6 +445,30 @@ export const clinicOnboardService = {
 
     const scope = parseContractScope(row.scope);
     const live = isLiveContract(row, now);
+
+    const [ourExecutor, defaultExecutor] = await runWithoutTenantAsync(() =>
+      Promise.all([
+        prisma.executorOrg.findFirst({
+          where: { tenantId, organisationId: ctx.organisationId, active: true },
+          select: { id: true },
+        }),
+        row.tenant.defaultExecutorOrgId
+          ? prisma.executorOrg.findFirst({
+              where: { id: row.tenant.defaultExecutorOrgId, tenantId },
+              select: { id: true, name: true },
+            })
+          : Promise.resolve(null),
+      ]),
+    );
+    const autoAssign: ConsoleClinicAutoAssignDTO = buildAutoAssignSnapshot({
+      featureFlags: row.tenant.featureFlags,
+      defaultExecutorOrgId: row.tenant.defaultExecutorOrgId,
+      ourExecutorId: ourExecutor?.id ?? null,
+      ownerExecutorName: defaultExecutor?.name ?? null,
+      terminated: row.terminatedAt != null,
+      live,
+    });
+
     const base = toClinicDTO({
       tenantId,
       tenantCode: row.tenant.code,
@@ -471,6 +500,7 @@ export const clinicOnboardService = {
       siteNames,
       staff,
       assignments,
+      autoAssign,
     });
   },
 

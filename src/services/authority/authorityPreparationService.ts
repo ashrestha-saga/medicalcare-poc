@@ -1,7 +1,9 @@
 import type { TenantWorkContext } from "@/interfaces";
 import {
+  ALL_PREPARATION_GAPS,
   PREPARATION_GAPS,
   UNMAPPED_PREPARATION_GAPS,
+  assignGapsToItems,
   type PreparationGapCode,
   type PreparationGapDef,
 } from "@/constants/authorityPreparationGaps";
@@ -12,10 +14,17 @@ import { recordedByAttribution } from "@/lib/auth/attribution";
 import { badRequest, notFound } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import { recordAudit } from "@/services/audit/auditService";
-import { reprocessingEvidenceService } from "@/services/reprocessingEvidence/reprocessingEvidenceService";
-import { constancyCadenceService } from "@/services/constancy/constancyCadenceService";
+import { createAttachmentFromDataUrl } from "@/services/storage/attachmentBlobService";
+import type { SetReadinessInput } from "@/schemas/k10";
 
 export type PrepItemState = "ready" | "gap" | "external";
+
+export type PreparationItemGapDTO = {
+  code: PreparationGapCode;
+  count: number;
+  target: string;
+  label: string;
+};
 
 export type PreparationItemDTO = {
   itemId: string;
@@ -27,9 +36,13 @@ export type PreparationItemDTO = {
   state: PrepItemState;
   gapCount: number;
   gapTarget: string | null;
+  /** Individual open works for this item (badge total = sum of counts). */
+  gaps: PreparationItemGapDTO[];
   readiness: {
     externalReady: boolean;
     documentRef: string | null;
+    documentBlobId: string | null;
+    documentFileName: string | null;
     checkedBy: string | null;
     checkedAt: string | null;
   } | null;
@@ -62,7 +75,9 @@ export type AuthorityOverviewDTO = {
 
 const GAP_LABELS: Record<PreparationGapCode, string> = {
   draft_devices: "Devices still in draft",
-  open_daily_checks: "Daily routine checks without evidence for today",
+  open_daily_equipment: "Equipment daily checks still open today",
+  open_daily_water: "Water / chemistry daily checks still open today",
+  open_daily_sterile: "Sterile storage daily checks still open today",
   unreleased_batches: "Batches without a release decision",
   unassessed_incidents: "Incidents without seriousness assessment",
   unreported_incidents: "Reportable incidents not yet reported",
@@ -72,42 +87,33 @@ const GAP_LABELS: Record<PreparationGapCode, string> = {
   missing_duty_overlap: "STK/DGUV overlap without a DGUV Festlegung",
 };
 
-async function gapCounts(ctx: TenantWorkContext): Promise<Record<PreparationGapCode, number>> {
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
+async function gapCounts(
+  ctx: TenantWorkContext,
+  siteId?: string | null,
+): Promise<Record<PreparationGapCode, number>> {
   const { listBegehGaps } = await import("@/services/authority/begehPrepService");
-  // Reuse live gap list so R6 predicates stay in one place.
-  const live = await listBegehGaps(ctx);
+  // Same predicates and hrefs as PREPARATION_GAPS targets.
+  const live = await listBegehGaps(ctx, siteId);
   const byHref = new Map(live.map((g) => [g.href, g.count] as const));
-  return {
-    open_daily_checks: byHref.get("/reprocessing?openToday=1") ?? 0,
-    unreleased_batches: byHref.get("/reprocessing?section=batches") ?? 0,
-    unassessed_incidents: byHref.get("/incidents?view=unassessed") ?? 0,
-    unreported_incidents: byHref.get("/incidents?view=unreported") ?? 0,
-    field_safety_unmatched: byHref.get("/field-safety?view=unmatched") ?? 0,
-    missing_constancy_cadence: byHref.get("/constancy-cadence?section=missing") ?? 0,
-    draft_devices: byHref.get("/devices?state=draft") ?? 0,
-    open_clarifications: byHref.get("/clarifications") ?? 0,
-    missing_duty_overlap: byHref.get("/duties/dguv-determination") ?? 0,
-  };
+  const out = {} as Record<PreparationGapCode, number>;
+  for (const def of ALL_PREPARATION_GAPS) {
+    out[def.code] = byHref.get(def.target) ?? 0;
+  }
+  return out;
 }
 
-function sectionGapTotal(
-  section: string | null | undefined,
+function gapsForDefs(
+  defs: PreparationGapDef[],
   counts: Record<PreparationGapCode, number>,
-): { count: number; target: string | null } {
-  if (!section || !PREPARATION_GAPS[section]) return { count: 0, target: null };
-  const defs = PREPARATION_GAPS[section]!;
-  let count = 0;
-  let target: string | null = null;
+): PreparationItemGapDTO[] {
+  const gaps: PreparationItemGapDTO[] = [];
   for (const d of defs) {
     const n = counts[d.code] ?? 0;
     if (n > 0) {
-      count += n;
-      if (!target) target = d.target;
+      gaps.push({ code: d.code, count: n, target: d.target, label: GAP_LABELS[d.code] });
     }
   }
-  return { count, target };
+  return gaps;
 }
 
 /** R6 — derived readiness state for one checklist. */
@@ -118,7 +124,7 @@ export const authorityPreparationService = {
     siteId?: string | null,
   ): Promise<AuthorityOverviewDTO> {
     requirePermission(ctx, "authority:view");
-    const prep = await this.preparation(ctx, listCode);
+    const prep = await this.preparation(ctx, listCode, siteId);
     const checklist = await prisma.refAuthorityChecklist.findUnique({
       where: { code: listCode },
       select: { code: true, authorityKind: true, label: true },
@@ -178,7 +184,11 @@ export const authorityPreparationService = {
     };
   },
 
-  async preparation(ctx: TenantWorkContext, listCode: string): Promise<PreparationListDTO> {
+  async preparation(
+    ctx: TenantWorkContext,
+    listCode: string,
+    siteId?: string | null,
+  ): Promise<PreparationListDTO> {
     requirePermission(ctx, "authority:view");
     const checklist = await prisma.refAuthorityChecklist.findUnique({
       where: { code: listCode },
@@ -187,7 +197,7 @@ export const authorityPreparationService = {
     if (!checklist) throw notFound("Checklist not found");
 
     const [counts, readinessRows] = await Promise.all([
-      gapCounts(ctx),
+      gapCounts(ctx, siteId),
       prisma.checklistItemReadiness.findMany({
         where: {
           tenantId: ctx.tenantId,
@@ -196,11 +206,12 @@ export const authorityPreparationService = {
       }),
     ]);
     const readinessByItem = new Map(readinessRows.map((r) => [r.itemId, r]));
+    const ownedGaps = assignGapsToItems(listCode, checklist.items);
 
     const items: PreparationItemDTO[] = checklist.items.map((i) => {
       const readiness = readinessByItem.get(i.id) ?? null;
       if (!i.covered) {
-        const externalReady = Boolean(readiness?.externalReady);
+        const externalReady = Boolean(readiness?.externalReady && readiness.documentBlobId);
         return {
           itemId: i.id,
           position: i.position,
@@ -211,17 +222,28 @@ export const authorityPreparationService = {
           state: externalReady ? ("ready" as const) : ("external" as const),
           gapCount: 0,
           gapTarget: null,
+          gaps: [],
           readiness: readiness
             ? {
                 externalReady: readiness.externalReady,
                 documentRef: readiness.documentRef,
+                documentBlobId: readiness.documentBlobId,
+                documentFileName: readiness.documentFileName,
                 checkedBy: readiness.checkedBy,
                 checkedAt: readiness.checkedAt.toISOString(),
               }
-            : { externalReady: false, documentRef: null, checkedBy: null, checkedAt: null },
+            : {
+                externalReady: false,
+                documentRef: null,
+                documentBlobId: null,
+                documentFileName: null,
+                checkedBy: null,
+                checkedAt: null,
+              },
         };
       }
-      const { count, target } = sectionGapTotal(i.mapsToSection, counts);
+      const gaps = gapsForDefs(ownedGaps.get(i.id) ?? [], counts);
+      const count = gaps.reduce((sum, g) => sum + g.count, 0);
       return {
         itemId: i.id,
         position: i.position,
@@ -231,7 +253,8 @@ export const authorityPreparationService = {
         covered: true,
         state: count > 0 ? ("gap" as const) : ("ready" as const),
         gapCount: count,
-        gapTarget: target,
+        gapTarget: gaps[0]?.target ?? null,
+        gaps,
         readiness: null,
       };
     });
@@ -271,7 +294,7 @@ export const authorityPreparationService = {
   async setReadiness(
     ctx: TenantWorkContext,
     itemId: string,
-    input: { externalReady: boolean; documentRef?: string | null },
+    input: SetReadinessInput,
   ) {
     requirePermission(ctx, "authority:manage");
     const item = await prisma.refAuthorityChecklistItem.findUnique({ where: { id: itemId } });
@@ -281,31 +304,60 @@ export const authorityPreparationService = {
       throw badRequest("Item mapsToSection is outside the dossier catalogue");
     }
 
-    const attr = recordedByAttribution(ctx);
-    const row = await prisma.checklistItemReadiness.upsert({
+    const existing = await prisma.checklistItemReadiness.findUnique({
       where: { tenantId_itemId: { tenantId: ctx.tenantId, itemId } },
-      create: {
-        tenantId: ctx.tenantId,
-        itemId,
-        externalReady: input.externalReady,
-        documentRef: input.documentRef?.trim() || null,
-        checkedBy: attr.recordedBy,
-        checkedByUserId: attr.recordedByUserId,
-      },
-      update: {
-        externalReady: input.externalReady,
-        documentRef: input.documentRef?.trim() || null,
-        checkedBy: attr.recordedBy,
-        checkedByUserId: attr.recordedByUserId,
-        checkedAt: new Date(),
-      },
     });
+    const keepsDocument = !input.removeDocument && !input.documentDataUrl;
+    if (input.externalReady && !input.documentDataUrl && !(keepsDocument && existing?.documentBlobId)) {
+      throw badRequest("Upload the document before marking the item as laid out");
+    }
+
+    const documentRef =
+      input.documentRef === undefined
+        ? (existing?.documentRef ?? null)
+        : input.documentRef?.trim() || null;
+    const attr = recordedByAttribution(ctx);
+
+    const { row, documentFileName } = await prisma.$transaction(async (tx) => {
+      let documentBlobId = keepsDocument ? (existing?.documentBlobId ?? null) : null;
+      let documentFileName = keepsDocument ? (existing?.documentFileName ?? null) : null;
+      if (input.documentDataUrl) {
+        const blob = await createAttachmentFromDataUrl(tx, {
+          tenantId: ctx.tenantId,
+          kind: "readiness_document",
+          dataUrl: input.documentDataUrl,
+        });
+        documentBlobId = blob.id;
+        documentFileName = input.documentFileName?.trim().slice(0, 191) || null;
+      }
+      const data = {
+        externalReady: input.externalReady,
+        documentRef,
+        documentBlobId,
+        documentFileName,
+        checkedBy: attr.recordedBy,
+        checkedByUserId: attr.recordedByUserId,
+      };
+      const row = await tx.checklistItemReadiness.upsert({
+        where: { tenantId_itemId: { tenantId: ctx.tenantId, itemId } },
+        create: { tenantId: ctx.tenantId, itemId, ...data },
+        update: { ...data, checkedAt: new Date() },
+      });
+      return { row, documentFileName };
+    });
+    const summary = [
+      input.externalReady ? "Marked bereitgelegt" : "Cleared bereitgelegt",
+      input.documentDataUrl ? `document uploaded (${documentFileName ?? "file"})` : null,
+      input.removeDocument ? "document removed" : null,
+    ]
+      .filter(Boolean)
+      .join("; ");
     await recordAudit({
       actor: actorFromContext(ctx),
       resource: "ChecklistItemReadiness",
       resourceId: row.id,
       action: "readiness.set",
-      summary: input.externalReady ? "Marked bereitgelegt" : "Cleared bereitgelegt",
+      summary,
     });
     return row;
   },

@@ -14,8 +14,9 @@ export async function GET(req: Request) {
     const ctx = await requireActingContext(req);
     return await withTenantStore(ctx, async () => {
       correlationId = ctx.correlationId;
-      const view = parseView(new URL(req.url).searchParams.get("view"));
-      const { incidents, kpis } = await incidentService.list(ctx, view);
+      const params = new URL(req.url).searchParams;
+      const view = parseView(params.get("view"));
+      const { incidents, kpis } = await incidentService.list(ctx, view, params.get("site"));
       return Response.json(
         { incidents, kpis },
         { headers: { "x-correlation-id": ctx.correlationId } },

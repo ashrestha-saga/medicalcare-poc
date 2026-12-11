@@ -257,6 +257,48 @@ export function useInspectionOrdersList() {
     setDraftDates((prev) => ({ ...prev, [reference]: value }));
   }, []);
 
+  /** Persist appointment immediately (like handler) — sets state to scheduled when set. */
+  const onSaveAppointment = useCallback(
+    async (row: ConsoleRequestRowDTO, scheduledAt: string | null) => {
+      const current = toDatetimeLocalValue(row.scheduledAt) ?? "";
+      const next = scheduledAt?.trim() || "";
+      if (next === current) {
+        setDraftDates((prev) => {
+          if (!(row.reference in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[row.reference];
+          return copy;
+        });
+        return;
+      }
+      setBusyRef(row.reference);
+      setDraftDates((prev) => ({ ...prev, [row.reference]: next }));
+      try {
+        await api(`/api/partner/disposition/${encodeURIComponent(row.reference)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ scheduledAt: next || null }),
+        });
+        setDraftDates((prev) => {
+          const copy = { ...prev };
+          delete copy[row.reference];
+          return copy;
+        });
+        toast.success(t("dispositionSaved"));
+        await refresh();
+      } catch (e) {
+        setDraftDates((prev) => {
+          const copy = { ...prev };
+          delete copy[row.reference];
+          return copy;
+        });
+        toast.error(e instanceof ApiError ? e.message : t("dispositionSaveFailed"));
+      } finally {
+        setBusyRef(null);
+      }
+    },
+    [refresh, t],
+  );
+
   const ensureAssignees = useCallback(async (tenantId: string) => {
     if (tenantId in assigneesCacheRef.current) return;
     setAssigneesLoading(tenantId);
@@ -404,6 +446,7 @@ export function useInspectionOrdersList() {
     counts,
     appointmentValue,
     onDraftDate,
+    onSaveAppointment,
     onAdvance,
     onAssignHandler,
     ensureAssignees,

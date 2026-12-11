@@ -17,6 +17,10 @@ import { NavBestandSearch } from "@/components/layout/NavBestandSearch";
 import { usePermissions } from "@/lib/providers/PermissionProvider";
 import { api } from "@/lib/http/apiClient";
 import { ScanTabBar } from "@/components/features/scan/ScanTabBar";
+import {
+  GlobalSessionBanner,
+  useDisclosureSession,
+} from "@/components/features/authority/DisclosureSessionProvider";
 import { useCapturerInventoryUi } from "@/store/capturerInventoryStore";
 import { useCapturerScanNav } from "@/store/capturerScanNavStore";
 import { useSetupProgress } from "@/components/hooks/nav/useSetupProgress";
@@ -312,6 +316,8 @@ function NavLink({
 }) {
   const active = isNavActive(item.id, pathname);
   const t = useTranslations("nav");
+  const session = useDisclosureSession();
+  const outOfScope = Boolean(session.active) && !session.isInScope(item.href);
   const badgeAria = countEntry?.hintKey
     ? t(countEntry.hintKey)
     : countEntry?.mark || countEntry?.warn
@@ -322,10 +328,16 @@ function NavLink({
   return (
     <Link
       href={item.href}
-      className={navItemClass(active)}
+      className={[navItemClass(active), outOfScope ? "opacity-50" : ""].filter(Boolean).join(" ")}
       aria-current={active ? "page" : undefined}
-      title={badgeAria ?? label}
+      title={outOfScope ? t("outOfSessionScope", { label }) : (badgeAria ?? label)}
       data-testid={`nav-${item.id}`}
+      data-out-of-scope={outOfScope ? "true" : undefined}
+      onClick={(e) => {
+        if (!outOfScope || e.metaKey || e.ctrlKey) return;
+        e.preventDefault();
+        session.navigate(item.href);
+      }}
     >
       <NavIcon id={item.id} />
       <span className="p-nav__label">{label}</span>
@@ -592,6 +604,7 @@ export function AppShell({
           useCornerMenu={isCapturerChrome || (showNav && onHome)}
         />
         <OfflineBar />
+        <GlobalSessionBanner />
         {children}
       </div>
     </div>

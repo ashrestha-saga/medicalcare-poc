@@ -707,7 +707,7 @@ export const dispositionService = {
   /**
    * Advance one console disposition step (mockup → button).
    * Gates: assignee required before "zugewiesen"; appointment before "terminiert".
-   * Optional scheduledAt is persisted only on this click (not on date pick).
+   * Optional scheduledAt may still be sent here; dispatch UI also persists date on pick via PATCH.
    * Stops at in_arbeit — completion is recorded in Prüfpartner.
    */
   async advance(

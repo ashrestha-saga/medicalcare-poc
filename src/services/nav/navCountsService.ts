@@ -26,11 +26,16 @@ function can(ctx: TenantWorkContext, ...slugs: PermissionSlug[]): boolean {
  * Omits keys the caller cannot open (permission-gated).
  */
 export const navCountsService = {
-  async getCounts(ctx: TenantWorkContext): Promise<NavCountsResponse> {
+  async getCounts(
+    ctx: TenantWorkContext,
+    opts: { list?: string | null; siteId?: string | null } = {},
+  ): Promise<NavCountsResponse> {
     requirePermission(ctx, "shell:nav");
     const out: NavCountsResponse = {};
     const today = startOfTodayUtc();
     const tasks: Array<Promise<void>> = [];
+    const authorityList = opts.list?.trim() || "CL-MP-DE";
+    const authoritySiteId = opts.siteId?.trim() || null;
 
     if (can(ctx, "duties:view")) {
       tasks.push(
@@ -134,8 +139,24 @@ export const navCountsService = {
     if (can(ctx, "authority:view")) {
       tasks.push(
         (async () => {
+          const checklist = await prisma.refAuthorityChecklist.findUnique({
+            where: { code: authorityList },
+            select: { code: true, authorityKind: true },
+          });
+          const matchesList = checklist
+            ? {
+                OR: [
+                  { checklistCode: authorityList },
+                  { checklistCode: null, authorityKind: checklist.authorityKind },
+                ],
+                ...(authoritySiteId ? { siteId: authoritySiteId } : {}),
+              }
+            : {
+                checklistCode: authorityList,
+                ...(authoritySiteId ? { siteId: authoritySiteId } : {}),
+              };
           const findingsOpen = await prisma.authorityFinding.count({
-            where: { status: "open" },
+            where: { status: "open", inspection: matchesList },
           });
           let gapItems = 0;
           try {
@@ -144,7 +165,8 @@ export const navCountsService = {
             );
             const prep = await authorityPreparationService.preparation(
               ctx as TenantContext,
-              "CL-MP-DE",
+              authorityList,
+              authoritySiteId,
             );
             gapItems = prep.progress.gap;
           } catch {

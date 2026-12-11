@@ -18,7 +18,8 @@ export async function GET(req: Request) {
         );
       }
       const filter = url.searchParams.get("filter"); // bereit|luecke|aussen|all
-      const prep = await authorityPreparationService.preparation(ctx, list);
+      const site = url.searchParams.get("site");
+      const prep = await authorityPreparationService.preparation(ctx, list, site);
       const items =
         filter === "bereit"
           ? prep.items.filter((i) => i.state === "ready")

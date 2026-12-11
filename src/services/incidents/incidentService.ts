@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import type { DeviceIncidentDTO, TenantWorkContext } from "@/interfaces";
 import { requirePermission } from "@/lib/auth/tenantContext";
 import { actorFromContext } from "@/lib/auth/actorContext";
@@ -130,10 +131,47 @@ const deviceInclude = {
   },
 } as const;
 
+/**
+ * Shared list scope: work areas, optional site, and demo rows hidden from list and KPIs alike.
+ * `null` means the caller sees no incidents.
+ */
+async function incidentScope(
+  ctx: TenantWorkContext,
+  siteId?: string | null,
+): Promise<Prisma.DeviceIncidentWhereInput | null> {
+  const areaWhere = await areaFilter(ctx);
+  if (areaWhere === "none") return null;
+  const deviceWhere: Prisma.DeviceInstanceWhereInput = {
+    ...(areaWhere?.deviceInstance ?? {}),
+    ...(siteId ? { area: { siteId } } : {}),
+  };
+  const scoped: Prisma.DeviceIncidentWhereInput = Object.keys(deviceWhere).length
+    ? { deviceInstance: deviceWhere }
+    : {};
+  const candidates = await prisma.deviceIncident.findMany({
+    where: scoped,
+    select: { id: true, description: true, harmDescription: true },
+  });
+  const hiddenIds = candidates.filter((c) => shouldHideFromRegisterIncident(c)).map((c) => c.id);
+  return { ...scoped, ...(hiddenIds.length ? { id: { notIn: hiddenIds } } : {}) };
+}
+
+async function countKpis(base: Prisma.DeviceIncidentWhereInput): Promise<IncidentKpis> {
+  const [unassessed, unreported, total] = await Promise.all([
+    prisma.deviceIncident.count({ where: { suspectedSerious: null, closedAt: null, ...base } }),
+    prisma.deviceIncident.count({
+      where: { suspectedSerious: true, reportedAt: null, closedAt: null, ...base },
+    }),
+    prisma.deviceIncident.count({ where: base }),
+  ]);
+  return { unassessed, unreported, total };
+}
+
 export const incidentService = {
   async list(
     ctx: TenantWorkContext,
     view: IncidentListView = "all",
+    siteId?: string | null,
   ): Promise<{ incidents: DeviceIncidentDTO[]; kpis: IncidentKpis }> {
     requirePermission(ctx, "incidents:view");
     const viewWhere =
@@ -145,37 +183,26 @@ export const incidentService = {
             ? { closedAt: null }
             : {};
 
-    const areaWhere = await areaFilter(ctx);
-    if (areaWhere === "none") {
+    const base = await incidentScope(ctx, siteId);
+    if (!base) {
       return { incidents: [], kpis: { unassessed: 0, unreported: 0, total: 0 } };
     }
-
-    // Demo / keyboard-mash rows are hidden from the list and from KPI counts alike.
-    const candidates = await prisma.deviceIncident.findMany({
-      where: { ...(areaWhere ?? {}) },
-      select: { id: true, description: true, harmDescription: true },
-    });
-    const hiddenIds = candidates.filter((c) => shouldHideFromRegisterIncident(c)).map((c) => c.id);
-    const base = {
-      ...(areaWhere ?? {}),
-      ...(hiddenIds.length ? { id: { notIn: hiddenIds } } : {}),
-    };
-    const [rows, unassessed, unreported, total] = await Promise.all([
+    const [rows, kpis] = await Promise.all([
       prisma.deviceIncident.findMany({
         where: { ...viewWhere, ...base },
         include: deviceInclude,
         orderBy: [{ occurredAt: "desc" }, { recordedAt: "desc" }],
         take: 500,
       }),
-      prisma.deviceIncident.count({
-        where: { suspectedSerious: null, closedAt: null, ...base },
-      }),
-      prisma.deviceIncident.count({
-        where: { suspectedSerious: true, reportedAt: null, closedAt: null, ...base },
-      }),
-      prisma.deviceIncident.count({ where: { ...base } }),
+      countKpis(base),
     ]);
-    return { incidents: rows.map(mapIncident), kpis: { unassessed, unreported, total } };
+    return { incidents: rows.map(mapIncident), kpis };
+  },
+
+  /** Same KPIs as the register header, without the view permission (authority prep). */
+  async kpis(ctx: TenantWorkContext, siteId?: string | null): Promise<IncidentKpis> {
+    const base = await incidentScope(ctx, siteId);
+    return base ? countKpis(base) : { unassessed: 0, unreported: 0, total: 0 };
   },
 
   async create(ctx: TenantWorkContext, input: CreateIncidentInput): Promise<DeviceIncidentDTO> {

@@ -427,12 +427,14 @@ function prepTable(
       item.state,
       locale,
       item.gapCount,
-      item.readiness?.externalReady,
+      Boolean(item.readiness?.externalReady && item.readiness.documentBlobId),
     );
     const section = item.mapsToSection
       ? dossierSectionLabel(item.mapsToSection, locale)
       : "—";
-    const hasDetail = Boolean(item.legalBasis || item.readiness?.documentRef);
+    const hasDetail = Boolean(
+      item.legalBasis || item.readiness?.documentRef || item.readiness?.documentBlobId,
+    );
     const rowH = hasDetail ? 28 : 18;
     ensureSpace(ctx, rowH + 6);
 
@@ -487,6 +489,10 @@ function prepTable(
             ? `Ablage: ${item.readiness.documentRef}`
             : `Filing: ${item.readiness.documentRef}`,
         );
+      }
+      if (item.readiness?.documentBlobId) {
+        const name = item.readiness.documentFileName || (locale === "de" ? "Datei" : "file");
+        detailParts.push(locale === "de" ? `Dokument: ${name}` : `Document: ${name}`);
       }
       ctx.page.drawText(t(detailParts.join(" · "), 100), {
         x: MARGIN_X + cols[0]!.width + 6,
@@ -580,7 +586,7 @@ function sectionExcerpt(ctx: PdfCtx, key: DossierSectionKey, items: PreparationI
       item.state,
       ctx.locale,
       item.gapCount,
-      item.readiness?.externalReady,
+      Boolean(item.readiness?.externalReady && item.readiness.documentBlobId),
     );
     ensureSpace(ctx, 20);
     const baseline = ctx.y - 10;
@@ -666,6 +672,7 @@ export const authorityDossierExportService = {
     const prep = await authorityPreparationService.preparation(
       ctx as Parameters<typeof authorityPreparationService.preparation>[0],
       input.list,
+      input.siteId,
     );
 
     const tenant = await prisma.tenant.findFirst({

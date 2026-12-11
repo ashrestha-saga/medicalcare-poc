@@ -19,11 +19,13 @@ import { recordAudit } from "@/services/audit/auditService";
 import { isDisclosureActive } from "@/services/k10/k10HardRules";
 import { authorityNotificationService } from "@/services/authority/authorityNotificationService";
 import { authorityPreparationService } from "@/services/authority/authorityPreparationService";
+import { createAttachmentFromDataUrl } from "@/services/storage/attachmentBlobService";
 import type {
   CreateAuthorityFindingInput,
   CreateAuthorityInspectionInput,
   OpenDisclosureInput,
   RemediateFindingInput,
+  UpdateAuthorityInspectionInput,
 } from "@/schemas/k10";
 
 function isoDate(d: Date | null | undefined): string | null {
@@ -40,6 +42,10 @@ function parseScope(scope: string): string[] {
   }
 }
 
+const FINDING_INCLUDE = {
+  deviceInstance: { select: { inventoryNumber: true } },
+} as const;
+
 function mapFinding(r: {
   id: string;
   inspectionId: string;
@@ -49,8 +55,10 @@ function mapFinding(r: {
   dueAt: Date | null;
   status: string;
   deviceInstanceId: string | null;
+  deviceInstance?: { inventoryNumber: string } | null;
   remediationNote: string | null;
   remediatedAt: Date | null;
+  evidenceBlobId?: string | null;
   provenAt: Date | null;
   disputedAt?: Date | null;
   disputedReason?: string | null;
@@ -64,11 +72,57 @@ function mapFinding(r: {
     dueAt: isoDate(r.dueAt),
     status: r.status,
     deviceInstanceId: r.deviceInstanceId,
+    deviceInventoryNumber: r.deviceInstance?.inventoryNumber ?? null,
     remediationNote: r.remediationNote,
     remediatedAt: isoDate(r.remediatedAt),
+    evidenceBlobId: r.evidenceBlobId ?? null,
     provenAt: isoDate(r.provenAt),
     disputedAt: isoDate(r.disputedAt ?? null),
     disputedReason: r.disputedReason ?? null,
+  };
+}
+
+function dateOrNull(value: string | null | undefined): Date | null {
+  return value ? new Date(`${value}T00:00:00.000Z`) : null;
+}
+
+function mapInspection(
+  r: {
+    id: string;
+    siteId: string | null;
+    site?: { name: string } | null;
+    authorityKind: string;
+    authorityName: string;
+    legalBasis: string | null;
+    announcedAt: Date | null;
+    visitedAt: Date;
+    protocolReceivedAt: Date | null;
+    protocolRef: string | null;
+    feeEur: number | null;
+    checklistCode: string | null;
+    disclosureSessionId: string | null;
+    note: string | null;
+    closedAt: Date | null;
+  },
+  counts: { findingCount: number; openFindingCount: number },
+): AuthorityInspectionDTO {
+  return {
+    id: r.id,
+    siteId: r.siteId,
+    siteName: r.site?.name ?? null,
+    authorityKind: r.authorityKind,
+    authorityName: r.authorityName,
+    legalBasis: r.legalBasis,
+    announcedAt: isoDate(r.announcedAt),
+    visitedAt: isoDate(r.visitedAt)!,
+    protocolReceivedAt: isoDate(r.protocolReceivedAt),
+    protocolRef: r.protocolRef,
+    feeEur: r.feeEur,
+    checklistCode: r.checklistCode,
+    disclosureSessionId: r.disclosureSessionId,
+    note: r.note,
+    closedAt: isoDate(r.closedAt),
+    ...counts,
   };
 }
 
@@ -79,6 +133,7 @@ function mapSession(
     expiresAt: Date;
     closedAt: Date | null;
     audience: string;
+    inspectorName?: string | null;
     purpose: string | null;
     scope: string;
     siteId?: string | null;
@@ -99,6 +154,7 @@ function mapSession(
     expiresAt: r.expiresAt.toISOString(),
     closedAt: r.closedAt?.toISOString() ?? null,
     audience: r.audience,
+    inspectorName: r.inspectorName?.trim() || "",
     purpose: r.purpose,
     scope: extras?.scope ?? parseScope(r.scope),
     active: isDisclosureActive(r),
@@ -131,10 +187,11 @@ function mapDisclosed(r: {
 async function gapsSnapshot(
   ctx: TenantWorkContext,
   checklistCode: string | null | undefined,
+  siteId?: string | null,
 ): Promise<DisclosureGapSnapshotDTO[]> {
   if (!checklistCode) return [];
   try {
-    const prep = await authorityPreparationService.preparation(ctx, checklistCode);
+    const prep = await authorityPreparationService.preparation(ctx, checklistCode, siteId);
     const fromItems = prep.items
       .filter((i) => i.state === "gap" && i.gapCount > 0)
       .map((i) => ({
@@ -165,22 +222,9 @@ export const authorityService = {
       orderBy: { visitedAt: "desc" },
       take: 200,
     });
-    return rows.map((r) => ({
-      id: r.id,
-      siteId: r.siteId,
-      siteName: r.site?.name ?? null,
-      authorityKind: r.authorityKind,
-      authorityName: r.authorityName,
-      legalBasis: r.legalBasis,
-      announcedAt: isoDate(r.announcedAt),
-      visitedAt: isoDate(r.visitedAt)!,
-      protocolReceivedAt: isoDate(r.protocolReceivedAt),
-      feeEur: r.feeEur,
-      checklistCode: r.checklistCode,
-      closedAt: isoDate(r.closedAt),
-      findingCount: r._count.findings,
-      openFindingCount: r.findings.length,
-    }));
+    return rows.map((r) =>
+      mapInspection(r, { findingCount: r._count.findings, openFindingCount: r.findings.length }),
+    );
   },
 
   async createInspection(
@@ -202,11 +246,9 @@ export const authorityService = {
         authorityKind: input.authorityKind,
         authorityName: input.authorityName,
         legalBasis: input.legalBasis ?? null,
-        announcedAt: input.announcedAt ? new Date(`${input.announcedAt}T00:00:00.000Z`) : null,
+        announcedAt: dateOrNull(input.announcedAt),
         visitedAt: new Date(`${input.visitedAt}T00:00:00.000Z`),
-        protocolReceivedAt: input.protocolReceivedAt
-          ? new Date(`${input.protocolReceivedAt}T00:00:00.000Z`)
-          : null,
+        protocolReceivedAt: dateOrNull(input.protocolReceivedAt),
         protocolRef: input.protocolRef ?? null,
         feeEur: input.feeEur ?? null,
         checklistCode: input.checklistCode ?? null,
@@ -226,22 +268,57 @@ export const authorityService = {
       action: "create",
       summary: `Inspection by ${row.authorityName}`,
     });
-    return {
-      id: row.id,
-      siteId: row.siteId,
-      siteName: row.site?.name ?? null,
-      authorityKind: row.authorityKind,
-      authorityName: row.authorityName,
-      legalBasis: row.legalBasis,
-      announcedAt: isoDate(row.announcedAt),
-      visitedAt: isoDate(row.visitedAt)!,
-      protocolReceivedAt: isoDate(row.protocolReceivedAt),
-      feeEur: row.feeEur,
-      checklistCode: row.checklistCode,
-      closedAt: isoDate(row.closedAt),
+    return mapInspection(row, { findingCount: row._count.findings, openFindingCount: 0 });
+  },
+
+  async updateInspection(
+    ctx: TenantWorkContext,
+    inspectionId: string,
+    input: UpdateAuthorityInspectionInput,
+  ): Promise<AuthorityInspectionDTO> {
+    requirePermission(ctx, "authority:manage");
+    const existing = await prisma.authorityInspection.findFirst({ where: { id: inspectionId } });
+    if (!existing) throw notFound("Inspection not found");
+    const visitedAt = input.visitedAt ? dateOrNull(input.visitedAt)! : existing.visitedAt;
+    const protocolReceivedAt =
+      input.protocolReceivedAt !== undefined
+        ? dateOrNull(input.protocolReceivedAt)
+        : existing.protocolReceivedAt;
+    if (protocolReceivedAt && protocolReceivedAt < visitedAt) {
+      throw badRequest("protocolReceivedAt must be on or after visitedAt");
+    }
+    const row = await prisma.authorityInspection.update({
+      where: { id: inspectionId },
+      data: {
+        ...(input.authorityName !== undefined ? { authorityName: input.authorityName } : {}),
+        ...(input.siteId !== undefined ? { siteId: input.siteId } : {}),
+        ...(input.legalBasis !== undefined ? { legalBasis: input.legalBasis?.trim() || null } : {}),
+        ...(input.announcedAt !== undefined ? { announcedAt: dateOrNull(input.announcedAt) } : {}),
+        ...(input.visitedAt !== undefined ? { visitedAt } : {}),
+        ...(input.protocolReceivedAt !== undefined ? { protocolReceivedAt } : {}),
+        ...(input.protocolRef !== undefined ? { protocolRef: input.protocolRef?.trim() || null } : {}),
+        ...(input.feeEur !== undefined ? { feeEur: input.feeEur } : {}),
+        ...(input.note !== undefined ? { note: input.note?.trim() || null } : {}),
+      },
+      include: {
+        site: { select: { name: true } },
+        _count: { select: { findings: true } },
+        findings: { where: { status: { in: ["open", "remediated"] } }, select: { id: true } },
+      },
+    });
+    await recordAudit({
+      actor: actorFromContext(ctx),
+      resource: "AuthorityInspection",
+      resourceId: row.id,
+      action: "update",
+      summary: input.protocolReceivedAt
+        ? `Protocol received ${input.protocolReceivedAt}`
+        : "Inspection updated",
+    });
+    return mapInspection(row, {
       findingCount: row._count.findings,
-      openFindingCount: 0,
-    };
+      openFindingCount: row.findings.length,
+    });
   },
 
   async listFindings(
@@ -262,22 +339,11 @@ export const authorityService = {
         ...(query.status ? { status: query.status as never } : {}),
         ...(query.hasDue ? { dueAt: { not: null } } : {}),
       },
+      include: FINDING_INCLUDE,
       orderBy: [{ dueAt: "asc" }, { recordedAt: "desc" }],
       take: 300,
     });
-    return rows.map((r) => ({
-      id: r.id,
-      inspectionId: r.inspectionId,
-      itemNo: r.itemNo,
-      description: r.description,
-      legalBasis: r.legalBasis,
-      dueAt: isoDate(r.dueAt),
-      status: r.status,
-      deviceInstanceId: r.deviceInstanceId,
-      remediationNote: r.remediationNote,
-      remediatedAt: isoDate(r.remediatedAt),
-      provenAt: isoDate(r.provenAt),
-    }));
+    return rows.map(mapFinding);
   },
 
   async addFinding(
@@ -288,17 +354,27 @@ export const authorityService = {
     requirePermission(ctx, "authority:manage");
     const inspection = await prisma.authorityInspection.findFirst({ where: { id: inspectionId } });
     if (!inspection) throw notFound("Inspection not found");
+    let deviceInstanceId = input.deviceInstanceId ?? null;
+    if (!deviceInstanceId && input.deviceCode) {
+      const device = await prisma.deviceInstance.findFirst({
+        where: { inventoryNumber: input.deviceCode },
+        select: { id: true },
+      });
+      if (!device) throw badRequest(`No device with inventory number ${input.deviceCode}`);
+      deviceInstanceId = device.id;
+    }
     const row = await prisma.authorityFinding.create({
       data: {
         tenantId: ctx.tenantId,
         inspectionId,
-        itemNo: input.itemNo ?? null,
+        itemNo: input.itemNo,
         description: input.description,
-        legalBasis: input.legalBasis ?? null,
-        dueAt: input.dueAt ? new Date(`${input.dueAt}T00:00:00.000Z`) : null,
-        deviceInstanceId: input.deviceInstanceId ?? null,
+        legalBasis: input.legalBasis?.trim() || null,
+        dueAt: new Date(`${input.dueAt}T00:00:00.000Z`),
+        deviceInstanceId,
         ...recordedByAttribution(ctx),
       },
+      include: FINDING_INCLUDE,
     });
     await recordAudit({
       actor: actorFromContext(ctx),
@@ -307,19 +383,7 @@ export const authorityService = {
       action: "create",
       summary: "Finding recorded",
     });
-    return {
-      id: row.id,
-      inspectionId: row.inspectionId,
-      itemNo: row.itemNo,
-      description: row.description,
-      legalBasis: row.legalBasis,
-      dueAt: isoDate(row.dueAt),
-      status: row.status,
-      deviceInstanceId: row.deviceInstanceId,
-      remediationNote: row.remediationNote,
-      remediatedAt: isoDate(row.remediatedAt),
-      provenAt: isoDate(row.provenAt),
-    };
+    return mapFinding(row);
   },
 
   async remediate(
@@ -336,14 +400,32 @@ export const authorityService = {
     if (existing.status !== "open" && existing.status !== "disputed") {
       throw conflict("Only open or disputed findings can be remediated");
     }
+    const remediatedAt = new Date(`${input.remediatedAt}T00:00:00.000Z`);
+    if (remediatedAt.getTime() > Date.now()) {
+      throw badRequest("remediatedAt cannot be in the future");
+    }
+    let evidenceBlobId = input.evidenceBlobId ?? null;
+    if (input.evidenceDataUrl) {
+      const blob = await createAttachmentFromDataUrl(prisma, {
+        tenantId: ctx.tenantId,
+        kind: "finding_evidence",
+        dataUrl: input.evidenceDataUrl,
+      });
+      evidenceBlobId = blob.id;
+    }
+    // AttachmentBlob has no file-name column; keep the proof's name with the evidence text.
+    const remediationNote = input.evidenceFileName
+      ? `${input.remediationNote}\nAnhang: ${input.evidenceFileName}`
+      : input.remediationNote;
     const row = await prisma.authorityFinding.update({
       where: { id: findingId },
       data: {
         status: "remediated",
-        remediationNote: input.remediationNote,
-        remediatedAt: new Date(`${input.remediatedAt}T00:00:00.000Z`),
-        evidenceBlobId: input.evidenceBlobId ?? null,
+        remediationNote,
+        remediatedAt,
+        evidenceBlobId,
       },
+      include: FINDING_INCLUDE,
     });
 
     if (input.notifyRecipient?.trim()) {
@@ -363,19 +445,7 @@ export const authorityService = {
       action: "remediate",
       summary: "Finding remediated",
     });
-    return {
-      id: row.id,
-      inspectionId: row.inspectionId,
-      itemNo: row.itemNo,
-      description: row.description,
-      legalBasis: row.legalBasis,
-      dueAt: isoDate(row.dueAt),
-      status: row.status,
-      deviceInstanceId: row.deviceInstanceId,
-      remediationNote: row.remediationNote,
-      remediatedAt: isoDate(row.remediatedAt),
-      provenAt: isoDate(row.provenAt),
-    };
+    return mapFinding(row);
   },
 
   async checklistPrep(ctx: TenantWorkContext, code?: string): Promise<ChecklistPrepDTO[]> {
@@ -398,6 +468,8 @@ export const authorityService = {
       })),
       coveredCount: l.items.filter((i) => i.covered).length,
       totalCount: l.items.length,
+      sourceRef: l.sourceRef,
+      sourceDate: isoDate(l.sourceDate),
     }));
   },
 
@@ -419,7 +491,7 @@ export const authorityService = {
     if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
       throw badRequest("expiresAt must be in the future");
     }
-    const gaps = await gapsSnapshot(ctx, input.checklistCode);
+    const gaps = await gapsSnapshot(ctx, input.checklistCode, input.siteId);
     const gapsAtOpening = gaps.reduce((n, g) => n + g.count, 0);
     const row = await prisma.disclosureSession.create({
       data: {
@@ -427,6 +499,7 @@ export const authorityService = {
         openedByUserId: ctx.user.id,
         expiresAt,
         audience: input.audience,
+        inspectorName: input.inspectorName.trim(),
         purpose: input.purpose ?? null,
         scope: JSON.stringify(input.scope),
         siteId: input.siteId ?? null,
@@ -441,12 +514,13 @@ export const authorityService = {
       resource: "DisclosureSession",
       resourceId: row.id,
       action: "session.opened",
-      summary: `Disclosure for ${input.audience}`,
+      summary: `Disclosure for ${input.audience} · ${input.inspectorName.trim()}`,
       after: {
         scope: input.scope,
         expiresAt: expiresAt.toISOString(),
         gapsAtOpening,
         gaps,
+        inspectorName: input.inspectorName.trim(),
       },
     });
     return mapSession(row, {
@@ -471,7 +545,7 @@ export const authorityService = {
       take: 500,
     });
     const disclosed = disclosedRows.map(mapDisclosed);
-    const gaps = await gapsSnapshot(ctx, existing.checklistCode);
+    const gaps = await gapsSnapshot(ctx, existing.checklistCode, existing.siteId);
     const openedAudit = await prisma.auditEvent.findFirst({
       where: { resourceId: id, action: "session.opened" },
       orderBy: { occurredAt: "desc" },
@@ -580,6 +654,7 @@ export const authorityService = {
     const row = await prisma.authorityFinding.update({
       where: { id: findingId },
       data: { status: "proven", provenAt },
+      include: FINDING_INCLUDE,
     });
     await recordAudit({
       actor: actorFromContext(ctx),
@@ -607,6 +682,7 @@ export const authorityService = {
         disputedAt: new Date(),
         disputedReason: input.disputedReason.trim(),
       },
+      include: FINDING_INCLUDE,
     });
     await recordAudit({
       actor: actorFromContext(ctx),

@@ -54,6 +54,16 @@ function resolveActingTenantId(apiPath: string): string | null {
   return null;
 }
 
+/** Fired on window when a write was refused because an authority session is open. */
+export const DISCLOSURE_LOCKED_EVENT = "dc:disclosure-locked";
+
+function disclosureLockedMessage(): string {
+  const lang = typeof document !== "undefined" ? document.documentElement.lang : "";
+  return lang.startsWith("de")
+    ? "Während der Behördensitzung wird nur gezeigt – Änderungen sind bis zum Schließen der Sitzung gesperrt."
+    : "Show only during the authority session — changes are locked until the session is closed.";
+}
+
 export async function api<T>(path: string, init: RequestInit & { correlationId?: string } = {}): Promise<T> {
   const { correlationId, headers, ...rest } = init;
   const isFormData = typeof FormData !== "undefined" && rest.body instanceof FormData;
@@ -75,6 +85,12 @@ export async function api<T>(path: string, init: RequestInit & { correlationId?:
   const body = await res.json().catch(() => undefined);
   if (!res.ok) {
     const err = (body as { error?: { code?: string; message?: string; details?: unknown; correlationId?: string } } | undefined)?.error;
+    if (res.status === 423 && err?.code === "DISCLOSURE_SESSION_ACTIVE") {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(DISCLOSURE_LOCKED_EVENT, { detail: err.details }));
+      }
+      throw new ApiError(423, err.code, disclosureLockedMessage(), err.details, err.correlationId);
+    }
     throw new ApiError(res.status, err?.code ?? "http_error", err?.message ?? `Request failed (${res.status})`, err?.details, err?.correlationId);
   }
   return body as T;

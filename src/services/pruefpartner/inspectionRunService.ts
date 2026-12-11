@@ -1645,6 +1645,16 @@ export const inspectionRunService = {
         typeCode.includes("constancy") ||
         typeCode === "radiation";
       const resultCode = body.result ?? "passed";
+      if (
+        (resultCode === "passed_with_conditions" || resultCode === "failed") &&
+        !body.note?.trim() &&
+        !run.note?.trim()
+      ) {
+        throw unprocessable(
+          "A note describing the condition or defect is required for this result.",
+          { field: "note" },
+        );
+      }
       const dutyForLabel = run.serviceRequest?.duty
         ? {
             deadlineAnchor: run.serviceRequest.duty.deadlineAnchor,

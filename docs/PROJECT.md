@@ -417,6 +417,8 @@ Failures on one target do not roll back others. Export content for mail is built
 
 **Settings → Due-date auto-assign:** `GET`/`PATCH` `/api/settings/due-date-auto-assign` (`DueDateAutoAssignPanel`). Writes `Tenant.featureFlags.autoAssignDuties` / `autoAssignHorizonDays` and `Tenant.defaultExecutorOrgId`. Flag is off until enabled here; cron `POST /api/jobs/due-date-assign` only acts when on.
 
+**Partner → Customer → Contract:** `GET`/`PATCH` `/api/partner/clinics/[contractId]/auto-assign` (`console:contracts:update`). Partners can enable/disable auto-assign and set horizon for a managed clinic; enabling claims `defaultExecutorOrgId` as their synced executor. Disabling is blocked while another partner owns the default. Snapshot also on clinic detail as `autoAssign`.
+
 **Due-date assign job (backlog-safe):** Pages of ~100 duties per clinic with a ~30s time budget. Each duty: create request → allocate default partner → soft `handed_off` → enqueue enabled `DispatchTarget`s to `DispatchOutbox` (no sync mail/API). Response includes `hasMore` / `timedOut` / `queuedOutbound`. Scheduler should re-POST until `hasMore` is false (same-day catch-up after enable), and run `POST /api/jobs/dispatch-outbox` frequently so channels deliver and promote to `transmitted`.
 
 **Soft transmit:** Missing or disabled channels do **not** block `POST …/transmit` — the assignment is still handed off (`transmittedAt` set). The response may include `warning` for the UI toast. Hard failure only when an enabled channel is attempted and fails.

@@ -11,6 +11,8 @@ import type {
   RefReprocessingCheckDTO,
   SiteDTO,
 } from "@/interfaces";
+import { useDisclosureSession } from "@/components/features/authority/DisclosureSessionProvider";
+import { toastSessionWriteLocked } from "@/lib/authority/sessionWriteLock";
 import { api, ApiError } from "@/lib/http/apiClient";
 import { useQueryParam, useSyncQueryParams } from "@/lib/navigation/searchParams";
 import { usePermissions } from "@/lib/providers/PermissionProvider";
@@ -79,15 +81,20 @@ export function useReprocessingList() {
   const { checkPermission } = usePermissions();
   const canView = checkPermission("reprocessing:view");
   const canRelease = checkPermission("reprocessing:release");
+  const { writeLocked } = useDisclosureSession();
   const { sync } = useSyncQueryParams();
 
   const sectionParam = useQueryParam("section");
   const scopeParam = useQueryParam("scope");
   const openTodayParam = useQueryParam("openToday");
+  const openParam = useQueryParam("open");
   const lensParam = useQueryParam("lens");
+  const siteParam = useQueryParam("site");
 
   const tab = parseTab(sectionParam, scopeParam);
   const highlightOpenToday = openTodayParam === "1" || openTodayParam === "true";
+  /** Batches deep-link: show only unreleased (`?open=1`). */
+  const openBatchesOnly = openParam === "1" || openParam === "true";
   const lens = parseLens(lensParam, highlightOpenToday, tab);
 
   const [checks, setChecks] = useState<ReprocessingCheckDTO[]>([]);
@@ -107,9 +114,18 @@ export function useReprocessingList() {
     sterile: { n: number; open: number };
   } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [equipment, setEquipment] = useState<ReprocessingEquipmentOption[]>([]);
+  const [allEquipment, setAllEquipment] = useState<
+    Array<ReprocessingEquipmentOption & { siteId: string | null }>
+  >([]);
   const [sites, setSites] = useState<Array<{ id: string; name: string }>>([]);
   const [statusFilter, setStatusFilter] = useState<ExecutionStatusFilter>("all");
+
+  const setSite = useCallback(
+    (id: string | null) => {
+      sync({ site: id });
+    },
+    [sync],
+  );
 
   const setTab = useCallback(
     (next: ReprocessingTab) => {
@@ -180,34 +196,49 @@ export function useReprocessingList() {
       const tabScope = tab === "batches" ? null : TAB_SCOPES[tab];
       const tabQs = tabScope ? `?scope=${encodeURIComponent(tabScope)}` : "";
       const needExecution = lens === "execution";
+      const siteQs = siteParam ? `&site=${encodeURIComponent(siteParam)}` : "";
       const fetchExec = (scope: string) =>
         api<ReprocessingExecutionResponse>(
-          `/api/reprocessing/execution?scope=${encodeURIComponent(scope)}`,
+          `/api/reprocessing/execution?scope=${encodeURIComponent(scope)}${siteQs}`,
         );
-      const [cOpen, cTab, cAll, b, execEquip, execWater, execSterile] = await Promise.all([
-        api<{
-          checks: ReprocessingCheckDTO[];
-          refs: RefReprocessingCheckDTO[];
-          openToday?: RefReprocessingCheckDTO[];
-        }>("/api/reprocessing/checks?openToday=1&cadence=daily"),
-        api<{
-          checks: ReprocessingCheckDTO[];
-          refs: RefReprocessingCheckDTO[];
-        }>(`/api/reprocessing/checks${tabQs}`),
-        api<{
-          checks: ReprocessingCheckDTO[];
-          refs: RefReprocessingCheckDTO[];
-        }>("/api/reprocessing/checks"),
-        api<{ batches: ReprocessingBatchDTO[] }>("/api/reprocessing/batches"),
-        needExecution ? fetchExec(TAB_SCOPES.equipment) : Promise.resolve(null),
-        needExecution ? fetchExec(TAB_SCOPES.water) : Promise.resolve(null),
-        needExecution ? fetchExec(TAB_SCOPES.sterile) : Promise.resolve(null),
-      ]);
+      const [cOpen, cTab, cAll, b, execEquip, execWater, execSterile, devRes, siteRes] =
+        await Promise.all([
+          api<{
+            checks: ReprocessingCheckDTO[];
+            refs: RefReprocessingCheckDTO[];
+            openToday?: RefReprocessingCheckDTO[];
+          }>("/api/reprocessing/checks?openToday=1&cadence=daily"),
+          api<{
+            checks: ReprocessingCheckDTO[];
+            refs: RefReprocessingCheckDTO[];
+          }>(`/api/reprocessing/checks${tabQs}`),
+          api<{
+            checks: ReprocessingCheckDTO[];
+            refs: RefReprocessingCheckDTO[];
+          }>("/api/reprocessing/checks"),
+          api<{ batches: ReprocessingBatchDTO[] }>("/api/reprocessing/batches"),
+          needExecution ? fetchExec(TAB_SCOPES.equipment) : Promise.resolve(null),
+          needExecution ? fetchExec(TAB_SCOPES.water) : Promise.resolve(null),
+          needExecution ? fetchExec(TAB_SCOPES.sterile) : Promise.resolve(null),
+          api<{ devices: DeviceInstanceDTO[] }>("/api/devices").catch(() => null),
+          api<{ sites: SiteDTO[] }>("/api/sites").catch(() => null),
+        ]);
       setOpenTodayRefs(cOpen.openToday ?? []);
       setChecks(cAll.checks);
       setRefs(cTab.refs);
       setAllRefs(cAll.refs);
       setBatches(b.batches);
+      setAllEquipment(
+        (devRes?.devices ?? [])
+          .filter((d) => d.isReprocessingEquipment && d.state !== "retired")
+          .map((d) => ({
+            id: d.id,
+            inventoryNumber: d.inventoryNumber,
+            label: d.tradeName || d.modelName || d.inventoryNumber,
+            siteId: d.location?.siteId ?? null,
+          })),
+      );
+      setSites((siteRes?.sites ?? []).map((site) => ({ id: site.id, name: site.name })));
       if (needExecution) {
         setExecutionEquip(execEquip);
         setExecutionWater(execWater);
@@ -228,11 +259,12 @@ export function useReprocessingList() {
     } finally {
       setLoading(false);
     }
-  }, [canView, tab, lens]);
+  }, [canView, tab, lens, siteParam]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
 
   const release = useCallback(
     async (
@@ -240,6 +272,10 @@ export function useReprocessingList() {
       releaseResult: "released" | "released_with_conditions" | "rejected",
       releaseNote?: string | null,
     ) => {
+      if (writeLocked) {
+        toastSessionWriteLocked();
+        return;
+      }
       await api(`/api/reprocessing/batches/${id}/release`, {
         method: "POST",
         body: JSON.stringify({ releaseResult, releaseNote: releaseNote ?? null }),
@@ -247,7 +283,7 @@ export function useReprocessingList() {
       toast.success("Batch release recorded");
       await refresh();
     },
-    [refresh],
+    [refresh, writeLocked],
   );
 
   const latestByCode = useMemo(() => {
@@ -292,11 +328,20 @@ export function useReprocessingList() {
     return executionEquip;
   }, [tab, executionEquip, executionWater, executionSterile]);
 
+  const executionEquipItems = useMemo(() => executionEquip?.items ?? [], [executionEquip]);
+  const executionWaterItems = useMemo(() => executionWater?.items ?? [], [executionWater]);
+  const executionSterileItems = useMemo(() => executionSterile?.items ?? [], [executionSterile]);
+
   const executionItems = useMemo(() => {
     const items = execution?.items ?? [];
     if (statusFilter === "all") return items;
+    // openToday deep-link uses statusFilter "open" but the KPI counts open+partial;
+    // include both so the table matches the authority badge / subjects-open number.
+    if (highlightOpenToday && statusFilter === "open") {
+      return items.filter((i) => i.status === "open" || i.status === "partial");
+    }
     return items.filter((i) => i.status === statusFilter);
-  }, [execution, statusFilter]);
+  }, [execution, statusFilter, highlightOpenToday]);
 
   const executionOpenCount = useMemo(
     () =>
@@ -304,11 +349,12 @@ export function useReprocessingList() {
     [execution],
   );
 
-  // Deep-link `?openToday=1` without a tab: land on the first tab that has open daily checks.
+  // Deep-link `?openToday=1`: always show open subjects (not "all"), and pick a tab if none given.
   const openTodayTabRef = useRef(false);
   useEffect(() => {
     if (!highlightOpenToday || loading || openTodayTabRef.current) return;
     openTodayTabRef.current = true;
+    setStatusFilter("open");
     if (sectionParam || scopeParam || openTodayRefs.length === 0) return;
     const hasScope = (scopes: string[]) => openTodayRefs.some((r) => scopes.includes(r.scope));
     const next = hasScope(["equipment"])
@@ -320,29 +366,55 @@ export function useReprocessingList() {
           : null;
     if (next) sync({ section: "checks", scope: TAB_SCOPES[next], lens: "execution" });
     else sync({ lens: "execution" });
-    setStatusFilter("open");
   }, [highlightOpenToday, loading, sectionParam, scopeParam, openTodayRefs, sync]);
 
-  /** Lazy-load pickers for the record dialog (equipment devices, sites). */
+  /** Refresh pickers for the record dialog; equipment list respects the site filter. */
   const loadRecordOptions = useCallback(async () => {
     const [devRes, siteRes] = await Promise.all([
       api<{ devices: DeviceInstanceDTO[] }>("/api/devices").catch(() => null),
       api<{ sites: SiteDTO[] }>("/api/sites").catch(() => null),
     ]);
-    setEquipment(
-      (devRes?.devices ?? [])
-        .filter((d) => d.isReprocessingEquipment && d.state !== "retired")
-        .map((d) => ({
-          id: d.id,
-          inventoryNumber: d.inventoryNumber,
-          label: d.tradeName || d.modelName || d.inventoryNumber,
-        })),
-    );
+    const nextAll = (devRes?.devices ?? [])
+      .filter((d) => d.isReprocessingEquipment && d.state !== "retired")
+      .map((d) => ({
+        id: d.id,
+        inventoryNumber: d.inventoryNumber,
+        label: d.tradeName || d.modelName || d.inventoryNumber,
+        siteId: d.location?.siteId ?? null,
+      }));
+    setAllEquipment(nextAll);
     setSites((siteRes?.sites ?? []).map((site) => ({ id: site.id, name: site.name })));
   }, []);
 
+  const equipment = useMemo(
+    () =>
+      allEquipment
+        .filter((d) => !siteParam || d.siteId === siteParam)
+        .map(({ id, inventoryNumber, label }) => ({ id, inventoryNumber, label })),
+    [allEquipment, siteParam],
+  );
+
+  /** Site + open filters so authority Open lands on the same set the badge counted. */
+  const visibleBatches = useMemo(() => {
+    let list = batches;
+    if (siteParam) {
+      const onSite = new Set(
+        allEquipment.filter((d) => d.siteId === siteParam).map((d) => d.id),
+      );
+      list = list.filter((b) => onSite.has(b.equipmentDeviceId));
+    }
+    if (openBatchesOnly) {
+      list = list.filter((b) => !b.releaseResult);
+    }
+    return list;
+  }, [batches, allEquipment, siteParam, openBatchesOnly]);
+
   const recordCheck = useCallback(
     async (input: RecordCheckInput) => {
+      if (writeLocked) {
+        toastSessionWriteLocked();
+        return false;
+      }
       try {
         await api("/api/reprocessing/checks", { method: "POST", body: JSON.stringify(input) });
         toast.success("Check recorded");
@@ -353,7 +425,7 @@ export function useReprocessingList() {
         return false;
       }
     },
-    [refresh],
+    [refresh, writeLocked],
   );
 
   const unevaluatedCount = useMemo(
@@ -375,11 +447,14 @@ export function useReprocessingList() {
     refs: displayRefs,
     allRefs,
     openTodayRefs,
-    batches,
+    batches: visibleBatches,
     latestByCode,
     todaySubjectCountByCode,
     execution,
     executionItems,
+    executionEquipItems,
+    executionWaterItems,
+    executionSterileItems,
     executionOpenCount,
     executionTabMeta,
     statusFilter,
@@ -397,6 +472,8 @@ export function useReprocessingList() {
     setScope: (_next: string | null) => undefined,
     openToday: highlightOpenToday,
     setOpenToday,
+    siteId: siteParam,
+    setSite,
     equipment,
     sites,
     loadRecordOptions,

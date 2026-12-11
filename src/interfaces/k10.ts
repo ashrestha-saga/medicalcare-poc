@@ -344,8 +344,11 @@ export interface AuthorityInspectionDTO {
   announcedAt: string | null;
   visitedAt: string;
   protocolReceivedAt: string | null;
+  protocolRef?: string | null;
   feeEur: number | null;
   checklistCode: string | null;
+  disclosureSessionId?: string | null;
+  note?: string | null;
   closedAt: string | null;
   findingCount: number;
   openFindingCount: number;
@@ -360,8 +363,10 @@ export interface AuthorityFindingDTO {
   dueAt: string | null;
   status: string;
   deviceInstanceId: string | null;
+  deviceInventoryNumber?: string | null;
   remediationNote: string | null;
   remediatedAt: string | null;
+  evidenceBlobId?: string | null;
   provenAt: string | null;
   disputedAt?: string | null;
   disputedReason?: string | null;
@@ -373,6 +378,7 @@ export interface DisclosureSessionDTO {
   expiresAt: string;
   closedAt: string | null;
   audience: string;
+  inspectorName: string;
   purpose: string | null;
   scope: string[];
   active: boolean;
@@ -419,9 +425,17 @@ export interface PreparationItemDTO {
   state: PrepItemState;
   gapCount: number;
   gapTarget: string | null;
+  gaps: {
+    code: string;
+    count: number;
+    target: string;
+    label: string;
+  }[];
   readiness: {
     externalReady: boolean;
     documentRef: string | null;
+    documentBlobId: string | null;
+    documentFileName: string | null;
     checkedBy: string | null;
     checkedAt: string | null;
   } | null;
@@ -506,6 +520,7 @@ export interface ChecklistPrepDTO {
   coveredCount: number;
   totalCount: number;
   sourceRef?: string | null;
+  sourceDate?: string | null;
 }
 
 /** Live “what a Behörde would miss” row for Begehung prep. */

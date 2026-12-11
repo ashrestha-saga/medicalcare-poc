@@ -13,14 +13,34 @@ export interface BegehPrepDTO {
   remediatedUnproven: number;
 }
 
-/** Live “what a Behörde would miss” — points to views, not forms. */
-export async function listBegehGaps(ctx: TenantWorkContext): Promise<BegehGapDTO[]> {
+/**
+ * Live “what a Behörde would miss” — points to views, not forms.
+ * With `siteId`, device-linked gaps, batches and daily checks count only that
+ * site; a site without reprocessing equipment has no reprocessing gaps.
+ * Constancy and DGUV determinations stay clinic-wide.
+ */
+export async function listBegehGaps(
+  ctx: TenantWorkContext,
+  siteId?: string | null,
+): Promise<BegehGapDTO[]> {
   requirePermission(ctx, "authority:view");
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
+  const onSite = siteId ? { area: { siteId } } : {};
+  const deviceOnSite = siteId ? { deviceInstance: { area: { siteId } } } : {};
+  const siteHasReprocessing = siteId
+    ? await reprocessingEvidenceService.siteHasReprocessingEquipment(ctx, siteId)
+    : true;
+
+  const countExec = (scopes: string[]) =>
+    siteHasReprocessing
+      ? reprocessingEvidenceService.countOpenExecutionSubjects(ctx, { scopes, siteId })
+      : Promise.resolve(0);
 
   const [
-    openDaily,
+    openEquip,
+    openWater,
+    openSterile,
     unreleasedBatches,
     unassessed,
     unreported,
@@ -30,14 +50,21 @@ export async function listBegehGaps(ctx: TenantWorkContext): Promise<BegehGapDTO
     openClarifications,
     missingDutyOverlap,
   ] = await Promise.all([
-    reprocessingEvidenceService.countOpenDailyChecks(ctx),
-    prisma.reprocessingBatch.count({ where: { releaseResult: null } }),
+    countExec(["equipment"]),
+    countExec(["water", "chemistry"]),
+    countExec(["sterile_storage"]),
+    siteHasReprocessing
+      ? prisma.reprocessingBatch.count({
+          where: { releaseResult: null, ...(siteId ? { equipmentDevice: onSite } : {}) },
+        })
+      : 0,
     prisma.deviceIncident.count({
-      where: { suspectedSerious: null, assessedAt: null, closedAt: null },
+      where: { suspectedSerious: null, assessedAt: null, closedAt: null, ...deviceOnSite },
     }),
     prisma.deviceIncident.count({
-      where: { suspectedSerious: true, reportedAt: null, closedAt: null },
+      where: { suspectedSerious: true, reportedAt: null, closedAt: null, ...deviceOnSite },
     }),
+    // Unmapped gaps (siteAware: false) stay clinic-wide so Open destinations match.
     prisma.fieldSafetyDeviceAction.count({
       where: {
         fieldSafetyAction: { closedAt: null },
@@ -45,7 +72,7 @@ export async function listBegehGaps(ctx: TenantWorkContext): Promise<BegehGapDTO
       },
     }),
     constancyCadenceService.listMissing(ctx).then((r) => r.length),
-    prisma.deviceInstance.count({ where: { state: "draft" } }),
+    prisma.deviceInstance.count({ where: { state: "draft", ...onSite } }),
     prisma.deviceClarification.count({ where: { resolvedAt: null } }),
     countMissingDutyOverlapDecisions(),
   ]);
@@ -54,8 +81,23 @@ export async function listBegehGaps(ctx: TenantWorkContext): Promise<BegehGapDTO
   const add = (count: number, label: string, href: string) => {
     if (count > 0) gaps.push({ count, label, href });
   };
-  add(openDaily, "Daily routine checks without evidence for today", "/reprocessing?openToday=1");
-  add(unreleasedBatches, "Batches without a release decision", "/reprocessing?section=batches");
+  // Hrefs must match PREPARATION_GAPS targets exactly (badge ↔ Open destination).
+  add(
+    openEquip,
+    "Equipment daily checks still open today",
+    "/reprocessing?section=checks&scope=equipment&openToday=1",
+  );
+  add(
+    openWater,
+    "Water / chemistry daily checks still open today",
+    "/reprocessing?section=checks&scope=water,chemistry&openToday=1",
+  );
+  add(
+    openSterile,
+    "Sterile storage daily checks still open today",
+    "/reprocessing?section=checks&scope=sterile_storage&openToday=1",
+  );
+  add(unreleasedBatches, "Batches without a release decision", "/reprocessing?section=batches&open=1");
   add(unassessed, "Incidents without seriousness assessment", "/incidents?view=unassessed");
   add(unreported, "Reportable incidents not yet reported", "/incidents?view=unreported");
   add(
@@ -182,6 +224,7 @@ export async function liveChecklistCoverage(ctx: TenantWorkContext): Promise<Che
       label: l.label,
       authorityKind: l.authorityKind,
       sourceRef: l.sourceRef,
+      sourceDate: l.sourceDate ? l.sourceDate.toISOString().slice(0, 10) : null,
       items,
       coveredCount: items.filter((i) => i.covered).length,
       totalCount: items.length,

@@ -94,6 +94,18 @@ export const updateClinicContractSchema = z.object({
 
 export type UpdateClinicContractParsed = z.infer<typeof updateClinicContractSchema>;
 
+/** Partner Customer → Contract: due-date auto-assign for the managed clinic. */
+export const partnerAutoAssignSettingsSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    horizonDays: z.number().int().min(0).max(90).optional(),
+  })
+  .refine((v) => v.enabled !== undefined || v.horizonDays !== undefined, {
+    message: "Provide enabled and/or horizonDays.",
+  });
+
+export type PartnerAutoAssignSettingsParsed = z.infer<typeof partnerAutoAssignSettingsSchema>;
+
 export const consoleStaffSkillDraftSchema = z.object({
   skillCode: z.string().trim().min(1).max(64),
   levelCode: z.string().trim().min(1).max(64),

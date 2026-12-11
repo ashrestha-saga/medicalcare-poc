@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  draftFromMeasuredValue,
   failedStepsMissingEvidence,
   listSealBlockers,
+  liveStepLimitStatus,
   protocolChecklist,
   signatureKindsSatisfied,
   stepsPayloadFromDraft,
@@ -26,6 +28,58 @@ const baseStep = (id: string, over: Partial<InspectionStepResultDTO> = {}): Insp
   note: null,
   source: "catalogue",
   ...over,
+});
+
+describe("live measurement limit → pass/fail", () => {
+  const measureStep = baseStep("pe", {
+    isMeasurement: true,
+    limitText: "≤ 0,30",
+    unit: "Ω",
+    withinLimit: false,
+    confirmed: false,
+    measuredValue: "0.5",
+  });
+
+  it("re-evaluates draft value so correcting an exceedance unlocks within-limit", () => {
+    expect(liveStepLimitStatus(measureStep).outsideLimit).toBe(true);
+    expect(
+      liveStepLimitStatus(measureStep, { measuredValue: "0.2" }).outsideLimit,
+    ).toBe(false);
+    expect(
+      liveStepLimitStatus(measureStep, { measuredValue: "0.2" }).withinLimit,
+    ).toBe(true);
+  });
+
+  it("auto-rates pass when value is within limit", () => {
+    expect(draftFromMeasuredValue(measureStep, "0.2")).toMatchObject({
+      measuredValue: "0.2",
+      rating: "ok",
+      confirmed: true,
+    });
+  });
+
+  it("auto-rates defect when value exceeds limit", () => {
+    expect(draftFromMeasuredValue(measureStep, "0.4")).toMatchObject({
+      measuredValue: "0.4",
+      rating: "defect",
+      confirmed: false,
+    });
+  });
+
+  it("clears rating when measurement is emptied", () => {
+    expect(draftFromMeasuredValue(measureStep, "")).toMatchObject({
+      rating: null,
+      confirmed: null,
+    });
+  });
+
+  it("does not require evidence after correcting to within limit with pass rating", () => {
+    expect(
+      failedStepsMissingEvidence([measureStep], {
+        pe: { measuredValue: "0.2", rating: "ok", confirmed: true },
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("protocolChecklist", () => {

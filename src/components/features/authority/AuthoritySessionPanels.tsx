@@ -107,7 +107,13 @@ export function SessionBanner({
         </div>
       </div>
       <p className="text-[11px] opacity-90">
-        {t("sessionMeta", { audience: active.audience, site: siteSuffix })}
+        {t("sessionMeta", {
+          audience: active.audience,
+          inspector: active.inspectorName?.trim()
+            ? ` · ${active.inspectorName.trim()}`
+            : "",
+          site: siteSuffix,
+        })}
         {scopeLabels ? ` · ${t("sessionScope", { scope: scopeLabels })}` : null}
       </p>
     </div>
@@ -119,6 +125,8 @@ export function OpenSessionDialog({
   onOpenChange,
   busy,
   defaultAudience,
+  defaultPurpose = "",
+  defaultSiteId,
   defaultChecklistCode,
   sites,
   defaultScope,
@@ -128,11 +136,14 @@ export function OpenSessionDialog({
   onOpenChange: (open: boolean) => void;
   busy: boolean;
   defaultAudience: string;
+  defaultPurpose?: string;
+  defaultSiteId?: string | null;
   defaultChecklistCode: string;
   sites: SiteDTO[];
   defaultScope: string[];
   onSubmit: (input: {
     audience: string;
+    inspectorName: string;
     purpose: string | null;
     participants: string | null;
     durationMinutes: number;
@@ -146,6 +157,7 @@ export function OpenSessionDialog({
   const dossierLocale = locale.startsWith("de") ? "de" : "en";
 
   const [audience, setAudience] = useState(defaultAudience);
+  const [inspectorName, setInspectorName] = useState("");
   const [purpose, setPurpose] = useState("");
   const [participants, setParticipants] = useState("");
   const [durationHours, setDurationHours] = useState("4");
@@ -155,12 +167,13 @@ export function OpenSessionDialog({
   useEffect(() => {
     if (!open) return;
     setAudience(defaultAudience);
-    setPurpose("");
+    setInspectorName("");
+    setPurpose(defaultPurpose);
     setParticipants("");
     setDurationHours("4");
-    setSiteId(sites[0]?.id ?? "");
+    setSiteId(defaultSiteId ?? sites[0]?.id ?? "");
     setScope(defaultScope.length ? defaultScope : [...DOSSIER_SECTION_KEYS]);
-  }, [open, defaultAudience, defaultScope, sites]);
+  }, [open, defaultAudience, defaultPurpose, defaultSiteId, defaultScope, sites]);
 
   const toggleScope = (key: DossierSectionKey) => {
     setScope((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
@@ -176,7 +189,21 @@ export function OpenSessionDialog({
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label className="text-xs">{t("dialog.audience")}</Label>
-            <Input value={audience} onChange={(e) => setAudience(e.target.value)} />
+            <Input
+              value={audience}
+              onChange={(e) => setAudience(e.target.value)}
+              placeholder={t("dialog.audiencePlaceholder")}
+              data-testid="authority-session-audience"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label className="text-xs">{t("dialog.inspectorName")}</Label>
+            <Input
+              value={inspectorName}
+              onChange={(e) => setInspectorName(e.target.value)}
+              placeholder={t("dialog.inspectorNamePlaceholder")}
+              data-testid="authority-session-inspector"
+            />
           </div>
           <div className="space-y-1.5">
             <Label className="text-xs">{t("dialog.site")}</Label>
@@ -251,10 +278,17 @@ export function OpenSessionDialog({
           </Button>
           <Button
             type="button"
-            disabled={busy || !audience.trim() || scope.length === 0}
+            disabled={
+              busy ||
+              !audience.trim() ||
+              !inspectorName.trim() ||
+              (!siteId && sites.length > 0) ||
+              scope.length === 0
+            }
             onClick={() =>
               void onSubmit({
                 audience: audience.trim(),
+                inspectorName: inspectorName.trim(),
                 purpose: purpose.trim() || null,
                 participants: participants.trim() || null,
                 durationMinutes: Math.round((Number(durationHours) || 4) * 60),
@@ -314,6 +348,10 @@ export function SessionCloseSummary({
         })}
       </p>
       <dl className="mt-3 space-y-2 text-xs">
+        <div>
+          <dt className="font-medium text-muted-foreground">{t("summary.inspectorName")}</dt>
+          <dd>{s.inspectorName?.trim() || t("emDash")}</dd>
+        </div>
         <div>
           <dt className="font-medium text-muted-foreground">{t("summary.participants")}</dt>
           <dd>{s.participants?.trim() || t("emDash")}</dd>
@@ -424,6 +462,7 @@ export function SessionsList({
                 </p>
                 <h3 className="font-medium">
                   {s.audience}
+                  {s.inspectorName?.trim() ? ` · ${s.inspectorName.trim()}` : ""}
                   {s.siteName ? ` · ${s.siteName}` : ""}
                 </h3>
                 <p className="mt-0.5 text-xs text-muted-foreground">

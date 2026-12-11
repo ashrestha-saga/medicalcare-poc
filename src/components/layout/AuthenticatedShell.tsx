@@ -7,6 +7,7 @@ import type { FormFactor } from "@/interfaces";
 import { AuthGate } from "@/components/features/auth/AuthGate";
 import { RouteGuard } from "@/components/guards/RouteGuard";
 import { AppShell } from "@/components/layout/AppShell";
+import { DisclosureSessionProvider } from "@/components/features/authority/DisclosureSessionProvider";
 import { Toaster } from "@/components/ui/Toaster";
 import { Loading } from "@/components/ui/Loading";
 import { PermissionProvider } from "@/lib/providers/PermissionProvider";
@@ -122,9 +123,11 @@ export function AuthenticatedShell({ children }: { children: ReactNode }) {
       <AuthGate>
         <BouncePartners>
           <PermissionProvider>
-            <AppShell form={form} accountSubtitle={accountSubtitle} testId={testId}>
-              <RouteGuard>{children}</RouteGuard>
-            </AppShell>
+            <DisclosureSessionProvider>
+              <AppShell form={form} accountSubtitle={accountSubtitle} testId={testId}>
+                <RouteGuard>{children}</RouteGuard>
+              </AppShell>
+            </DisclosureSessionProvider>
             <Toaster />
           </PermissionProvider>
         </BouncePartners>

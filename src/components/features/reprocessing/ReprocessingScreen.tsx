@@ -147,16 +147,23 @@ export function ReprocessingScreen() {
             : ("ok" as const),
     };
 
-    // Execution lens: badge = devices/sites in scope (not catalogue size).
-    if (list.lens === "execution" && list.executionTabMeta) {
-      const execBadge = (meta: { n: number; open: number }) => ({
-        n: meta.n,
-        alert: (meta.open > 0 ? "warn" : "ok") as "warn" | "ok" | "stop",
-      });
+    // Execution lens: badge matches the list (status filter applied).
+    if (list.lens === "execution") {
+      const countFor = (items: { status: string }[]) => {
+        const open = items.filter((i) => i.status === "open" || i.status === "partial").length;
+        const n =
+          list.statusFilter === "all"
+            ? items.length
+            : items.filter((i) => i.status === list.statusFilter).length;
+        return {
+          n,
+          alert: (open > 0 ? "warn" : "ok") as "warn" | "ok" | "stop",
+        };
+      };
       return {
-        equipment: execBadge(list.executionTabMeta.equipment),
-        water: execBadge(list.executionTabMeta.water),
-        sterile: execBadge(list.executionTabMeta.sterile),
+        equipment: countFor(list.executionEquipItems),
+        water: countFor(list.executionWaterItems),
+        sterile: countFor(list.executionSterileItems),
         batches: batchesMeta,
       };
     }
@@ -184,7 +191,10 @@ export function ReprocessingScreen() {
     };
   }, [
     list.lens,
-    list.executionTabMeta,
+    list.statusFilter,
+    list.executionEquipItems,
+    list.executionWaterItems,
+    list.executionSterileItems,
     list.allRefs,
     list.latestByCode,
     list.batches,
@@ -472,6 +482,23 @@ export function ReprocessingScreen() {
             >
               {t("filter.openToday")}
             </Button>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="sr-only sm:not-sr-only">{t("filter.site")}</span>
+              <select
+                className="flex h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                value={list.siteId ?? ""}
+                onChange={(e) => list.setSite(e.target.value || null)}
+                data-testid="reprocessing-filter-site"
+                aria-label={t("filter.site")}
+              >
+                <option value="">{t("filter.allSites")}</option>
+                {list.sites.map((site) => (
+                  <option key={site.id} value={site.id}>
+                    {site.name}
+                  </option>
+                ))}
+              </select>
+            </label>
             {list.tab !== "batches" ? (
               <div
                 className="flex rounded-lg border border-border p-0.5"

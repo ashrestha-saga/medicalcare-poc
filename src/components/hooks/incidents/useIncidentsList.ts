@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { DeviceIncidentDTO } from "@/interfaces";
+import { useDisclosureSession } from "@/components/features/authority/DisclosureSessionProvider";
+import { toastSessionWriteLocked } from "@/lib/authority/sessionWriteLock";
 import { api, ApiError } from "@/lib/http/apiClient";
 import { useQueryParam, useSyncQueryParams } from "@/lib/navigation/searchParams";
 import { usePermissions } from "@/lib/providers/PermissionProvider";
@@ -24,7 +26,9 @@ export function useIncidentsList() {
   const { checkPermission } = usePermissions();
   const canView = checkPermission("incidents:view");
   const canManage = checkPermission("incidents:manage");
+  const { writeLocked } = useDisclosureSession();
   const viewParam = useQueryParam("view");
+  const siteParam = useQueryParam("site");
   const { sync } = useSyncQueryParams();
   const view = parseView(viewParam);
 
@@ -48,7 +52,10 @@ export function useIncidentsList() {
     }
     setLoading(true);
     try {
-      const qs = view === "all" ? "" : `?view=${encodeURIComponent(view)}`;
+      const params = new URLSearchParams();
+      if (view !== "all") params.set("view", view);
+      if (siteParam) params.set("site", siteParam);
+      const qs = params.toString() ? `?${params.toString()}` : "";
       const res = await api<{ incidents: DeviceIncidentDTO[]; kpis: IncidentKpis }>(
         `/api/incidents${qs}`,
       );
@@ -60,7 +67,7 @@ export function useIncidentsList() {
     } finally {
       setLoading(false);
     }
-  }, [canView, view]);
+  }, [canView, view, siteParam]);
 
   useEffect(() => {
     void refresh();
@@ -68,6 +75,10 @@ export function useIncidentsList() {
 
   const assess = useCallback(
     async (id: string, suspectedSerious: boolean | null, assessmentNote?: string | null) => {
+      if (writeLocked) {
+        toastSessionWriteLocked();
+        return;
+      }
       await api(`/api/incidents/${id}/assess`, {
         method: "POST",
         body: JSON.stringify({ suspectedSerious, assessmentNote: assessmentNote ?? null }),
@@ -75,7 +86,7 @@ export function useIncidentsList() {
       toast.success("Assessment saved");
       await refresh();
     },
-    [refresh],
+    [refresh, writeLocked],
   );
 
   const report = useCallback(
@@ -89,6 +100,10 @@ export function useIncidentsList() {
         manufacturerNotifiedAt?: string | null;
       },
     ) => {
+      if (writeLocked) {
+        toastSessionWriteLocked();
+        return;
+      }
       await api(`/api/incidents/${id}/report`, {
         method: "POST",
         body: JSON.stringify(input),
@@ -96,7 +111,7 @@ export function useIncidentsList() {
       toast.success("Report recorded");
       await refresh();
     },
-    [refresh],
+    [refresh, writeLocked],
   );
 
   /** Assess, then optionally record authority notification in one user action. */
@@ -115,6 +130,10 @@ export function useIncidentsList() {
         } | null;
       },
     ) => {
+      if (writeLocked) {
+        toastSessionWriteLocked();
+        return;
+      }
       await api(`/api/incidents/${id}/assess`, {
         method: "POST",
         body: JSON.stringify({
@@ -133,11 +152,15 @@ export function useIncidentsList() {
       }
       await refresh();
     },
-    [refresh],
+    [refresh, writeLocked],
   );
 
   const assign = useCallback(
     async (id: string, assignedUserId: string, dueAt?: string | null) => {
+      if (writeLocked) {
+        toastSessionWriteLocked();
+        return;
+      }
       await api(`/api/incidents/${id}/assign`, {
         method: "POST",
         body: JSON.stringify({ assignedUserId, dueAt: dueAt ?? null }),
@@ -145,11 +168,15 @@ export function useIncidentsList() {
       toast.success("Assigned");
       await refresh();
     },
-    [refresh],
+    [refresh, writeLocked],
   );
 
   const close = useCallback(
     async (id: string) => {
+      if (writeLocked) {
+        toastSessionWriteLocked();
+        return;
+      }
       try {
         await api(`/api/incidents/${id}/close`, { method: "POST", body: "{}" });
         toast.success("Incident closed");
@@ -158,7 +185,7 @@ export function useIncidentsList() {
         toast.error(err instanceof ApiError ? err.message : "Could not close incident.");
       }
     },
-    [refresh],
+    [refresh, writeLocked],
   );
 
   return {
@@ -175,5 +202,6 @@ export function useIncidentsList() {
     close,
     view,
     setView,
+    siteId: siteParam,
   };
 }

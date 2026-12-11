@@ -72,6 +72,7 @@ export interface DispatchColumnActions {
   busyRef: string | null;
   appointmentValue: (row: ConsoleRequestRowDTO) => string;
   onDraftDate: (reference: string, value: string) => void;
+  onSaveAppointment: (row: ConsoleRequestRowDTO, scheduledAt: string | null) => void;
   onAdvance: (row: ConsoleRequestRowDTO) => void;
   onAssignHandler: (row: ConsoleRequestRowDTO, userId: string | null) => void;
   ensureAssignees: (tenantId: string) => void;
@@ -88,6 +89,7 @@ export function useDispatchColumns(
     busyRef,
     appointmentValue,
     onDraftDate,
+    onSaveAppointment,
     onAdvance,
     onAssignHandler,
     ensureAssignees,
@@ -219,7 +221,11 @@ export function useDispatchColumns(
                 className="h-8 w-[190px]"
                 value={appointmentValue(r)}
                 disabled={busyRef === r.reference}
-                onChange={(e) => onDraftDate(r.reference, e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  onDraftDate(r.reference, value);
+                  void onSaveAppointment(r, value || null);
+                }}
                 onClick={(e) => e.stopPropagation()}
                 data-testid={`dispatch-appointment-${r.reference}`}
               />
@@ -287,6 +293,7 @@ export function useDispatchColumns(
       busyRef,
       appointmentValue,
       onDraftDate,
+      onSaveAppointment,
       onAdvance,
       onAssignHandler,
       ensureAssignees,

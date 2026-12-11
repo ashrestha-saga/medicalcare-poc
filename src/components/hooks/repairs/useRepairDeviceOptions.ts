@@ -7,6 +7,8 @@ import { api } from "@/lib/apiClient";
 export type RepairDeviceOption = {
   id: string;
   label: string;
+  /** Present when loaded from inventory; used by authority findings as deviceCode. */
+  inventoryNumber?: string;
 };
 
 function toLabel(d: DeviceInstanceDTO): string {
@@ -31,7 +33,11 @@ export function useRepairDeviceOptions() {
         if (cancelled) return;
         setOptions(
           res.devices
-            .map((d) => ({ id: d.id, label: toLabel(d) }))
+            .map((d) => ({
+              id: d.id,
+              inventoryNumber: d.inventoryNumber,
+              label: toLabel(d),
+            }))
             .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" })),
         );
       } catch {

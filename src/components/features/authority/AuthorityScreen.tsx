@@ -14,6 +14,14 @@ import {
   SessionsList,
   useDefaultSessionScope,
 } from "@/components/features/authority/AuthoritySessionPanels";
+import {
+  ConfirmFindingDialog,
+  InspectionProtocolDialog,
+  RemediateFindingDialog,
+} from "@/components/features/authority/AuthorityFindingDialogs";
+import { ReadinessCell } from "@/components/features/authority/AuthorityReadinessCell";
+import { useDisclosureSession } from "@/components/features/authority/DisclosureSessionProvider";
+import { RepairDeviceSearchSelect } from "@/components/features/repairs/RepairDeviceSearchSelect";
 import { AccessDenied } from "@/components/features/shared/AccessDenied";
 import { ListPageShell } from "@/components/features/shared/ListPageShell";
 import { useSites } from "@/components/hooks/location/useSites";
@@ -23,6 +31,7 @@ import {
   type FindingFilter,
   type PrepFilter,
 } from "@/components/hooks/authority/useAuthorityList";
+import { useRepairDeviceOptions } from "@/components/hooks/repairs/useRepairDeviceOptions";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -56,6 +65,34 @@ const FINDING_FILTER_KEYS: FindingFilter[] = [
   "nachgewiesen",
   "bestritten",
 ];
+
+/** Pre-filled session purpose per authority kind (guide step 6). */
+const DEFAULT_PURPOSE: Record<string, string> = {
+  device_authority: "Überwachung nach §§ 77, 79 MPDG",
+  health_office: "Infektionshygienische Überwachung nach § 23 IfSG",
+  occupational_safety: "Überwachung nach ArbSchG, BetrSichV und DGUV Vorschrift 3",
+};
+
+function daysUntil(dueAt: string, today: string): number {
+  return Math.round(
+    (new Date(`${dueAt}T00:00:00Z`).getTime() - new Date(`${today}T00:00:00Z`).getTime()) /
+      86_400_000,
+  );
+}
+
+/** Carry the Authority site filter into gap deep-links (reprocessing, devices). */
+/** Append site to deep links whose destination honors a site filter. */
+function withSiteParam(href: string, siteId: string | null | undefined): string {
+  if (!siteId) return href;
+  const join = href.includes("?") ? "&" : "?";
+  if (href.startsWith("/reprocessing") || href.startsWith("/incidents")) {
+    return `${href}${join}site=${encodeURIComponent(siteId)}`;
+  }
+  if (href.startsWith("/devices")) {
+    return `${href}${join}siteId=${encodeURIComponent(siteId)}`;
+  }
+  return href;
+}
 
 const KIND_FROM_CHECKLIST: Record<
   string,
@@ -98,6 +135,7 @@ function StatusPill({
 
 export function AuthorityScreen() {
   const list = useAuthorityList();
+  const session = useDisclosureSession();
   const sites = useSites();
   const t = useTranslations("pages.authority");
   const tn = useTranslations("pages.authorityNotification");
@@ -105,18 +143,17 @@ export function AuthorityScreen() {
   const dossierLocale = locale.startsWith("de") ? "de" : "en";
 
   const [remediateTarget, setRemediateTarget] = useState<AuthorityFindingDTO | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<AuthorityFindingDTO | null>(null);
+  const [protocolTarget, setProtocolTarget] = useState<AuthorityInspectionDTO | null>(null);
   const [disputeTarget, setDisputeTarget] = useState<AuthorityFindingDTO | null>(null);
-  const [note, setNote] = useState("");
   const [disputeReason, setDisputeReason] = useState("");
-  const [notifyRecipient, setNotifyRecipient] = useState("");
   const [discloseOpen, setDiscloseOpen] = useState(false);
-  const [closeSummary, setCloseSummary] = useState<DisclosureCloseSummaryDTO | null>(null);
+  const closeSummary: DisclosureCloseSummaryDTO | null = session.lastSummary;
   const [disclosedBySession, setDisclosedBySession] = useState<
     Record<string, DisclosedEventDTO[]>
   >({});
   const [busy, setBusy] = useState(false);
   const [notifySubject, setNotifySubject] = useState<NotificationSubject | null>(null);
-  const [docRefByItem, setDocRefByItem] = useState<Record<string, string>>({});
 
   const [recordOpen, setRecordOpen] = useState(false);
   const [addFindingFor, setAddFindingFor] = useState<string | null>(null);
@@ -130,11 +167,16 @@ export function AuthorityScreen() {
   const [inspFee, setInspFee] = useState("");
   const [inspLegal, setInspLegal] = useState("");
   const [inspSessionId, setInspSessionId] = useState("");
+  /** Checklist the inspection is filed under (session may differ from the active tab). */
+  const [inspChecklistCode, setInspChecklistCode] = useState("");
 
   const [fNo, setFNo] = useState("");
   const [fDesc, setFDesc] = useState("");
   const [fBasis, setFBasis] = useState("");
   const [fDue, setFDue] = useState("");
+  const [fDevice, setFDevice] = useState("");
+  const [fDeviceId, setFDeviceId] = useState("");
+  const { options: deviceOptions, loading: devicesLoading } = useRepairDeviceOptions();
 
   const defaultScope = useDefaultSessionScope(
     list.activeChecklist?.items.map((i) => i.mapsToSection) ?? [],
@@ -180,32 +222,12 @@ export function AuthorityScreen() {
     }).length;
   }, [list.allFindings, list.inspections, list.activeListCode, list.activeChecklist, today]);
 
+  // Global provider and this page's list can disagree for a moment after open/close.
+  const sessionActiveId = session.active?.id ?? null;
+  const listActiveId = list.activeSession?.id ?? null;
   useEffect(() => {
-    const active = Boolean(list.activeSession);
-    document.body.dataset.sitzung = active ? "1" : "0";
-    return () => {
-      delete document.body.dataset.sitzung;
-    };
-  }, [list.activeSession]);
-
-  useEffect(() => {
-    const session = list.activeSession;
-    if (!session) return;
-    const label = `Authority · ${list.tab}`;
-    void (async () => {
-      await list.recordShown(session.id, {
-        resource: "AuthorityView",
-        resourceId: `begehung:${list.tab}`,
-        label,
-      });
-      try {
-        const rows = await list.listDisclosed(session.id);
-        setDisclosedBySession((prev) => ({ ...prev, [session.id]: rows }));
-      } catch {
-        /* ignore */
-      }
-    })();
-  }, [list.activeSession?.id, list.tab]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (sessionActiveId !== listActiveId) void list.refresh();
+  }, [sessionActiveId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (list.tab !== "sitzungen" || list.sessions.length === 0) return;
@@ -228,13 +250,7 @@ export function AuthorityScreen() {
     return () => {
       cancelled = true;
     };
-  }, [list.tab, list.sessions]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const activeShownCount = list.activeSession
-    ? (disclosedBySession[list.activeSession.id]?.length ??
-      list.activeSession.disclosedCount ??
-      0)
-    : 0;
+  }, [list.tab, list.sessions, session.shownCount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const findingStatusLabel = (status: string, dueAt?: string | null) => {
     const overdue = status === "open" && dueAt && dueAt < today;
@@ -258,7 +274,8 @@ export function AuthorityScreen() {
   }
 
   const ov = list.overview;
-  const locked = Boolean(list.activeSession);
+  const activeSession = session.active ?? list.activeSession;
+  const locked = Boolean(activeSession);
 
   const resetInspectionForm = () => {
     setInspName("");
@@ -270,6 +287,7 @@ export function AuthorityScreen() {
     setInspFee("");
     setInspLegal("");
     setInspSessionId("");
+    setInspChecklistCode("");
     setRecordOpen(false);
   };
 
@@ -278,12 +296,18 @@ export function AuthorityScreen() {
     setFDesc("");
     setFBasis("");
     setFDue("");
+    setFDevice("");
+    setFDeviceId("");
     setAddFindingFor(null);
   };
 
+  const filingChecklistCode = inspChecklistCode || list.activeListCode;
+  const filingChecklist =
+    list.checklists.find((c) => c.code === filingChecklistCode) ?? list.activeChecklist;
+
   const submitInspection = async () => {
     if (!inspName.trim() || !inspVisited) return;
-    const kindRaw = list.activeChecklist?.authorityKind ?? "other";
+    const kindRaw = filingChecklist?.authorityKind ?? "other";
     const authorityKind = KIND_FROM_CHECKLIST[kindRaw] ?? "other";
     setBusy(true);
     try {
@@ -293,7 +317,7 @@ export function AuthorityScreen() {
         visitedAt: inspVisited,
         announcedAt: inspAnnounced || null,
         siteId: inspSite || null,
-        checklistCode: list.activeListCode,
+        checklistCode: filingChecklistCode,
         protocolReceivedAt: inspProtocolAt || null,
         protocolRef: inspProtocolRef.trim() || null,
         feeEur: inspFee ? Number(inspFee) : null,
@@ -307,41 +331,35 @@ export function AuthorityScreen() {
   };
 
   const submitFinding = async () => {
-    if (!addFindingFor || !fDesc.trim()) return;
+    if (!addFindingFor || !fNo.trim() || !fDesc.trim() || !fDue) return;
     setBusy(true);
     try {
       await list.addFinding(addFindingFor, {
-        itemNo: fNo.trim() || null,
+        itemNo: fNo.trim(),
         description: fDesc.trim(),
         legalBasis: fBasis.trim() || null,
-        dueAt: fDue || null,
+        dueAt: fDue,
+        deviceCode: fDevice.trim() || null,
       });
       resetFindingForm();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("toast.findingFailed"));
     } finally {
       setBusy(false);
     }
   };
 
   const prefillInspectionFromSession = (session: DisclosureSessionDTO) => {
+    const code = session.checklistCode?.trim() || list.activeListCode;
     setInspName(session.audience);
     setInspVisited(session.openedAt.slice(0, 10));
     setInspSite(session.siteId ?? "");
     setInspSessionId(session.id);
     setInspLegal(session.purpose ?? "");
+    setInspChecklistCode(code);
+    if (session.checklistCode) list.setList(session.checklistCode);
     setRecordOpen(true);
     list.setTab("begehungen");
-  };
-
-  const handleCloseSession = async () => {
-    if (!list.activeSession) return;
-    setBusy(true);
-    try {
-      const summary = await list.closeDisclosure(list.activeSession.id);
-      setCloseSummary(summary);
-      list.setTab("sitzungen");
-    } finally {
-      setBusy(false);
-    }
   };
 
   const checklistSub =
@@ -438,27 +456,47 @@ export function AuthorityScreen() {
           testId="authority-screen"
           headerExtra={
             <div className="flex w-full flex-col gap-3">
-              <div className="flex flex-wrap gap-1.5">
-                {list.checklists.map((c) => (
-                  <Button
-                    key={c.code}
-                    type="button"
-                    size="sm"
-                    variant={c.code === list.activeListCode ? "default" : "outline"}
-                    onClick={() => list.setList(c.code)}
-                    data-testid={`authority-list-${c.code}`}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {list.checklists.map((c) => (
+                    <Button
+                      key={c.code}
+                      type="button"
+                      size="sm"
+                      variant={c.code === list.activeListCode ? "default" : "outline"}
+                      onClick={() => list.setList(c.code)}
+                      data-testid={`authority-list-${c.code}`}
+                    >
+                      {c.label.replace(/,.*/, "")}
+                    </Button>
+                  ))}
+                </div>
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  {t("siteFilter")}
+                  <select
+                    className={cn(selectClass, "h-8 w-auto min-w-[10rem]")}
+                    value={list.siteId ?? ""}
+                    onChange={(e) => list.setSite(e.target.value || null)}
+                    data-testid="authority-site"
                   >
-                    {c.label.replace(/,.*/, "")}
-                  </Button>
-                ))}
+                    <option value="">{t("allSites")}</option>
+                    {sites.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
-              <SessionBanner
-                active={list.activeSession}
-                canManage={list.canManage}
-                shownCount={activeShownCount}
-                onOpen={() => setDiscloseOpen(true)}
-                onClose={() => void handleCloseSession()}
-              />
+              {!activeSession ? (
+                <SessionBanner
+                  active={null}
+                  canManage={list.canManage}
+                  shownCount={0}
+                  onOpen={() => setDiscloseOpen(true)}
+                  onClose={() => undefined}
+                />
+              ) : null}
             </div>
           }
         >
@@ -466,10 +504,10 @@ export function AuthorityScreen() {
             {closeSummary ? (
               <SessionCloseSummary
                 summary={closeSummary}
-                onDismiss={() => setCloseSummary(null)}
+                onDismiss={session.clearSummary}
                 onRecordInspection={() => {
                   prefillInspectionFromSession(closeSummary.session);
-                  setCloseSummary(null);
+                  session.clearSummary();
                 }}
               />
             ) : null}
@@ -559,14 +597,37 @@ export function AuthorityScreen() {
             {list.tab === "vorbereitung" ? (
               <section className="space-y-4" data-testid="authority-prep">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm text-muted-foreground">
-                    {list.preparation
-                      ? t("prep.progress", {
-                          ready: list.preparation.progress.ready,
-                          total: list.preparation.progress.total,
-                        })
-                      : t("emDash")}
-                  </p>
+                  <div>
+                    <p className="text-sm text-muted-foreground">
+                      {list.preparation
+                        ? t("prep.progressFull", {
+                            ready: list.preparation.progress.ready,
+                            total: list.preparation.progress.total,
+                            gap: list.preparation.progress.gap,
+                            external: list.preparation.progress.external,
+                          })
+                        : t("emDash")}
+                    </p>
+                    {list.activeChecklist?.sourceRef ? (
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        {t("prep.source", {
+                          source: list.activeChecklist.sourceRef,
+                          date: list.activeChecklist.sourceDate ?? t("emDash"),
+                        })}
+                      </p>
+                    ) : null}
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      {list.siteId ? t("prep.siteScopedHint") : t("prep.pdfSnapshotHint")}
+                    </p>
+                    {list.pdfStale ? (
+                      <p
+                        className="mt-1 text-[11px] font-medium text-amber-800 dark:text-amber-200"
+                        data-testid="authority-pdf-stale"
+                      >
+                        {t("prep.pdfStaleHint")}
+                      </p>
+                    ) : null}
+                  </div>
                   <div className="flex flex-wrap items-center gap-1">
                     {PREP_FILTER_KEYS.map((key) => (
                       <Button
@@ -654,56 +715,42 @@ export function AuthorityScreen() {
                             </span>
                           </td>
                           <td className="px-3 py-2.5">
-                            {row.state === "gap" && row.gapTarget ? (
+                            {row.state === "gap" && (row.gaps?.length ?? 0) > 0 ? (
+                              <ul className="flex flex-col gap-1">
+                                {row.gaps.map((g) => (
+                                  <li key={g.code} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                                    {(row.gaps.length > 1 || g.count !== row.gapCount) && (
+                                      <span className="tabular-nums text-muted-foreground">
+                                        {t("prep.gapOpenCount", { count: g.count })}
+                                      </span>
+                                    )}
+                                    <Link
+                                      href={withSiteParam(g.target, list.siteId)}
+                                      className="underline underline-offset-2"
+                                      title={g.label}
+                                    >
+                                      {t("open")}
+                                    </Link>
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : row.state === "gap" && row.gapTarget ? (
                               <Link
-                                href={row.gapTarget}
+                                href={withSiteParam(row.gapTarget, list.siteId)}
                                 className="text-xs underline underline-offset-2"
                               >
                                 {t("open")}
                               </Link>
                             ) : null}
                             {!row.covered ? (
-                              <div className="flex max-w-[12rem] flex-col gap-1">
-                                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                                  <input
-                                    type="checkbox"
-                                    checked={Boolean(row.readiness?.externalReady)}
-                                    disabled={!list.canManage || locked}
-                                    onChange={(e) =>
-                                      void list.setReadiness(
-                                        row.itemId,
-                                        e.target.checked,
-                                        docRefByItem[row.itemId] ?? row.readiness?.documentRef,
-                                      )
-                                    }
-                                  />
-                                  {t("prep.laidOut")}
-                                </label>
-                                <Input
-                                  className="h-8 text-xs"
-                                  placeholder={t("prep.documentRef")}
-                                  value={
-                                    docRefByItem[row.itemId] ?? row.readiness?.documentRef ?? ""
-                                  }
-                                  disabled={!list.canManage}
-                                  onChange={(e) =>
-                                    setDocRefByItem((prev) => ({
-                                      ...prev,
-                                      [row.itemId]: e.target.value,
-                                    }))
-                                  }
-                                  onBlur={() => {
-                                    if (!list.canManage) return;
-                                    const ref = docRefByItem[row.itemId];
-                                    if (ref == null) return;
-                                    void list.setReadiness(
-                                      row.itemId,
-                                      Boolean(row.readiness?.externalReady),
-                                      ref,
-                                    );
-                                  }}
-                                />
-                              </div>
+                              <ReadinessCell
+                                key={`${row.itemId}:${row.readiness?.checkedAt ?? ""}`}
+                                itemId={row.itemId}
+                                readiness={row.readiness}
+                                canManage={list.canManage}
+                                locked={locked}
+                                onSave={list.setReadiness}
+                              />
                             ) : null}
                           </td>
                         </tr>
@@ -718,7 +765,10 @@ export function AuthorityScreen() {
                     <ul className="space-y-1">
                       {list.preparation!.unmapped.map((u) => (
                         <li key={u.code}>
-                          <Link href={u.target} className="underline underline-offset-2">
+                          <Link
+                            href={withSiteParam(u.target, list.siteId)}
+                            className="underline underline-offset-2"
+                          >
                             {u.label} ({u.count})
                           </Link>
                         </li>
@@ -750,7 +800,12 @@ export function AuthorityScreen() {
                       type="button"
                       size="sm"
                       disabled={locked}
-                      onClick={() => setRecordOpen((v) => !v)}
+                      onClick={() =>
+                        setRecordOpen((v) => {
+                          if (!v) setInspChecklistCode(list.activeListCode);
+                          return !v;
+                        })
+                      }
                       data-testid="authority-record-inspection"
                     >
                       {recordOpen ? t("cancel") : t("inspections.record")}
@@ -807,7 +862,14 @@ export function AuthorityScreen() {
                       </div>
                       <div className="space-y-1.5">
                         <Label className="text-xs">{t("inspections.checklist")}</Label>
-                        <Input value={list.activeListCode} disabled />
+                        <Input
+                          value={
+                            filingChecklist?.label?.replace(/,.*/, "").trim() ||
+                            filingChecklistCode
+                          }
+                          disabled
+                          title={filingChecklistCode}
+                        />
                       </div>
                       <div className="space-y-1.5">
                         <Label className="text-xs">{t("inspections.protocolReceived")}</Label>
@@ -895,28 +957,52 @@ export function AuthorityScreen() {
                       className="space-y-3 rounded-md border border-border p-4"
                       data-testid={`authority-insp-${insp.id}`}
                     >
-                      <div>
-                        <h3 className="font-medium">{insp.authorityName}</h3>
-                        <p className="mt-0.5 text-xs text-muted-foreground">
-                          {[
-                            insp.legalBasis,
-                            insp.siteName
-                              ? t("inspections.metaSite", { name: insp.siteName })
-                              : null,
-                            insp.announcedAt
-                              ? t("inspections.metaAnnounced", { date: insp.announcedAt })
-                              : null,
-                            t("inspections.metaVisited", { date: insp.visitedAt }),
-                            insp.protocolReceivedAt
-                              ? t("inspections.metaProtocol", {
-                                  date: insp.protocolReceivedAt,
-                                })
-                              : null,
-                            insp.feeEur != null ? `€${insp.feeEur}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </p>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h3 className="flex flex-wrap items-center gap-2 font-medium">
+                            {insp.authorityName}
+                            {insp.protocolReceivedAt ? null : (
+                              <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">
+                                {t("protocol.pending")}
+                              </span>
+                            )}
+                          </h3>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {[
+                              insp.legalBasis,
+                              insp.siteName
+                                ? t("inspections.metaSite", { name: insp.siteName })
+                                : null,
+                              insp.announcedAt
+                                ? t("inspections.metaAnnounced", { date: insp.announcedAt })
+                                : null,
+                              t("inspections.metaVisited", { date: insp.visitedAt }),
+                              insp.protocolReceivedAt
+                                ? t("inspections.metaProtocol", {
+                                    date: insp.protocolReceivedAt,
+                                  })
+                                : null,
+                              insp.protocolRef
+                                ? t("protocol.metaRef", { ref: insp.protocolRef })
+                                : null,
+                              insp.feeEur != null ? `€${insp.feeEur}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                        </div>
+                        {list.canManage ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={insp.protocolReceivedAt ? "ghost" : "outline"}
+                            disabled={locked}
+                            onClick={() => setProtocolTarget(insp)}
+                            data-testid={`authority-protocol-${insp.id}`}
+                          >
+                            {insp.protocolReceivedAt ? t("protocol.edit") : t("protocol.add")}
+                          </Button>
+                        ) : null}
                       </div>
 
                       {rows.length > 0 ? (
@@ -946,9 +1032,65 @@ export function AuthorityScreen() {
                                         {f.legalBasis}
                                       </div>
                                     ) : null}
+                                    {f.deviceInstanceId ? (
+                                      <Link
+                                        href={`/devices?id=${encodeURIComponent(f.deviceInstanceId)}`}
+                                        className="text-xs underline underline-offset-2"
+                                      >
+                                        {t("inspections.deviceLink", {
+                                          code: f.deviceInventoryNumber ?? f.deviceInstanceId,
+                                        })}
+                                      </Link>
+                                    ) : null}
+                                    {f.remediationNote ? (
+                                      <div className="mt-1 whitespace-pre-line rounded-md bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
+                                        {t("inspections.evidenceLine", {
+                                          date: f.remediatedAt ?? t("emDash"),
+                                        })}{" "}
+                                        {f.remediationNote}
+                                        {f.evidenceBlobId ? (
+                                          <>
+                                            {" · "}
+                                            <a
+                                              href={`/api/attachments/${f.evidenceBlobId}`}
+                                              target="_blank"
+                                              rel="noreferrer"
+                                              className="underline underline-offset-2"
+                                            >
+                                              {t("inspections.openAttachment")}
+                                            </a>
+                                          </>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+                                    {f.status === "disputed" && f.disputedReason ? (
+                                      <div className="mt-1 text-xs text-violet-700 dark:text-violet-300">
+                                        {t("inspections.disputedLine", { reason: f.disputedReason })}
+                                      </div>
+                                    ) : null}
+                                    {f.status === "proven" && f.provenAt ? (
+                                      <div className="mt-1 text-xs text-emerald-700 dark:text-emerald-300">
+                                        {t("inspections.provenLine", { date: f.provenAt })}
+                                      </div>
+                                    ) : null}
                                   </td>
                                   <td className="hidden py-2.5 pr-3 text-xs text-muted-foreground md:table-cell">
                                     {f.dueAt ?? t("emDash")}
+                                    {f.dueAt && f.status === "open" ? (
+                                      <div
+                                        className={cn(
+                                          daysUntil(f.dueAt, today) < 0 && "font-medium text-destructive",
+                                        )}
+                                      >
+                                        {daysUntil(f.dueAt, today) < 0
+                                          ? t("inspections.daysOverdue", {
+                                              count: -daysUntil(f.dueAt, today),
+                                            })
+                                          : t("inspections.daysLeft", {
+                                              count: daysUntil(f.dueAt, today),
+                                            })}
+                                      </div>
+                                    ) : null}
                                   </td>
                                   <td className="py-2.5 pr-3">
                                     <StatusPill
@@ -985,12 +1127,7 @@ export function AuthorityScreen() {
                                           type="button"
                                           className="underline disabled:opacity-40"
                                           disabled={locked}
-                                          onClick={() =>
-                                            void list.prove(
-                                              f.id,
-                                              new Date().toISOString().slice(0, 10),
-                                            )
-                                          }
+                                          onClick={() => setConfirmTarget(f)}
                                         >
                                           {t("inspections.confirm")}
                                         </button>
@@ -1021,36 +1158,59 @@ export function AuthorityScreen() {
                         showAdd ? (
                           <div className="space-y-3 rounded-md border border-border bg-muted/20 p-3">
                             <p className="text-xs font-medium">{t("inspections.addFinding")}</p>
-                            <div className="grid gap-2 sm:grid-cols-2">
-                              <Input
-                                placeholder={t("inspections.findingNo")}
-                                value={fNo}
-                                onChange={(e) => setFNo(e.target.value)}
-                              />
-                              <Input
-                                type="date"
-                                value={fDue}
-                                onChange={(e) => setFDue(e.target.value)}
-                              />
-                              <Textarea
-                                className="min-h-[72px] sm:col-span-2"
-                                placeholder={t("inspections.finding")}
-                                value={fDesc}
-                                onChange={(e) => setFDesc(e.target.value)}
-                                data-testid="finding-desc"
-                              />
-                              <Input
-                                className="sm:col-span-2"
-                                placeholder={t("inspections.legalBasis")}
-                                value={fBasis}
-                                onChange={(e) => setFBasis(e.target.value)}
-                              />
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              <div className="space-y-1.5">
+                                <Label className="text-xs">{t("inspections.findingNoRequired")}</Label>
+                                <Input value={fNo} onChange={(e) => setFNo(e.target.value)} />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label className="text-xs">{t("inspections.dueRequired")}</Label>
+                                <Input
+                                  type="date"
+                                  value={fDue}
+                                  min={insp.visitedAt}
+                                  onChange={(e) => setFDue(e.target.value)}
+                                  data-testid="finding-due"
+                                />
+                              </div>
+                              <div className="space-y-1.5 sm:col-span-2">
+                                <Label className="text-xs">{t("inspections.findingWording")}</Label>
+                                <Textarea
+                                  className="min-h-[72px]"
+                                  value={fDesc}
+                                  onChange={(e) => setFDesc(e.target.value)}
+                                  data-testid="finding-desc"
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label className="text-xs">{t("inspections.legalBasis")}</Label>
+                                <Input value={fBasis} onChange={(e) => setFBasis(e.target.value)} />
+                              </div>
+                              <div className="space-y-1.5">
+                                <Label className="text-xs">{t("inspections.deviceCode")}</Label>
+                                <RepairDeviceSearchSelect
+                                  options={deviceOptions}
+                                  value={fDeviceId}
+                                  loading={devicesLoading}
+                                  disabled={locked}
+                                  data-testid="finding-device"
+                                  onChange={(id) => {
+                                    setFDeviceId(id);
+                                    const opt = deviceOptions.find((o) => o.id === id);
+                                    setFDevice(
+                                      opt?.inventoryNumber ??
+                                        opt?.label.split(" · ")[0]?.trim() ??
+                                        "",
+                                    );
+                                  }}
+                                />
+                              </div>
                             </div>
                             <div className="flex gap-2">
                               <Button
                                 type="button"
                                 size="sm"
-                                disabled={busy || !fDesc.trim() || locked}
+                                disabled={busy || !fNo.trim() || !fDesc.trim() || !fDue || locked}
                                 onClick={() => void submitFinding()}
                                 data-testid="finding-save"
                               >
@@ -1123,44 +1283,59 @@ export function AuthorityScreen() {
         </ListPageShell>
       </main>
 
-      <Dialog open={Boolean(remediateTarget)} onOpenChange={(o) => !o && setRemediateTarget(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("dialog.remediateTitle")}</DialogTitle>
-            <DialogDescription>{t("dialog.remediateHint")}</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <Textarea value={note} onChange={(e) => setNote(e.target.value)} />
-            <Input
-              placeholder={t("dialog.notifyRecipient")}
-              value={notifyRecipient}
-              onChange={(e) => setNotifyRecipient(e.target.value)}
-            />
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              disabled={busy || !note.trim()}
-              onClick={async () => {
-                if (!remediateTarget || !note.trim()) return;
-                setBusy(true);
-                try {
-                  await list.remediate(remediateTarget.id, note.trim(), {
-                    notifyRecipient: notifyRecipient.trim() || null,
-                  });
-                  setRemediateTarget(null);
-                  setNote("");
-                  setNotifyRecipient("");
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              {t("save")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <RemediateFindingDialog
+        finding={remediateTarget}
+        busy={busy}
+        onOpenChange={(o) => !o && setRemediateTarget(null)}
+        onSubmit={async (input) => {
+          if (!remediateTarget) return;
+          setBusy(true);
+          try {
+            await list.remediate(remediateTarget.id, input);
+            setRemediateTarget(null);
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : t("toast.actionFailed"));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+
+      <ConfirmFindingDialog
+        finding={confirmTarget}
+        busy={busy}
+        onOpenChange={(o) => !o && setConfirmTarget(null)}
+        onSubmit={async (provenAt) => {
+          if (!confirmTarget) return;
+          setBusy(true);
+          try {
+            await list.prove(confirmTarget.id, provenAt);
+            setConfirmTarget(null);
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : t("toast.actionFailed"));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+
+      <InspectionProtocolDialog
+        inspection={protocolTarget}
+        busy={busy}
+        onOpenChange={(o) => !o && setProtocolTarget(null)}
+        onSubmit={async (input) => {
+          if (!protocolTarget) return;
+          setBusy(true);
+          try {
+            await list.updateInspection(protocolTarget.id, input);
+            setProtocolTarget(null);
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : t("toast.actionFailed"));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
 
       <Dialog open={Boolean(disputeTarget)} onOpenChange={(o) => !o && setDisputeTarget(null)}>
         <DialogContent>
@@ -1198,6 +1373,8 @@ export function AuthorityScreen() {
         defaultAudience={
           list.activeChecklist?.label?.replace(/,.*/, "").trim() || list.activeListCode
         }
+        defaultPurpose={DEFAULT_PURPOSE[list.activeChecklist?.authorityKind ?? ""] ?? ""}
+        defaultSiteId={list.siteId}
         defaultChecklistCode={list.activeListCode}
         sites={sites}
         defaultScope={defaultScope}
@@ -1205,8 +1382,11 @@ export function AuthorityScreen() {
           setBusy(true);
           try {
             await list.openDisclosure(input);
+            await session.refresh();
             setDiscloseOpen(false);
             list.setTab("sitzungen");
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : t("toast.actionFailed"));
           } finally {
             setBusy(false);
           }

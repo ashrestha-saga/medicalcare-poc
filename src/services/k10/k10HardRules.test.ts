@@ -104,13 +104,23 @@ describe("k10 schemas (write boundary)", () => {
     expect(releaseBatchSchema.parse({ releaseResult: "released" }).releaseResult).toBe("released");
   });
 
-  it("disclosure requires future-facing expiresAt string and scope", () => {
+  it("disclosure requires audience, inspector and scope", () => {
     expect(() => openDisclosureSchema.parse({ expiresAt: "", audience: "LA", scope: [] })).toThrow();
+    expect(() =>
+      openDisclosureSchema.parse({
+        expiresAt: "2030-01-01T12:00:00.000Z",
+        audience: "Gesundheitsamt",
+        scope: ["bestand"],
+      }),
+    ).toThrow();
     const ok = openDisclosureSchema.parse({
       expiresAt: "2030-01-01T12:00:00.000Z",
       audience: "Gesundheitsamt",
+      inspectorName: "Frau Müller",
       scope: ["bestand", "pruefungen"],
     });
     expect(ok.scope).toHaveLength(2);
+    expect(ok.inspectorName).toBe("Frau Müller");
   });
 });
+

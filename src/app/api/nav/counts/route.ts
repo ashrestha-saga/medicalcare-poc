@@ -9,7 +9,11 @@ export async function GET(req: Request) {
     const ctx = await requireActingContext(req);
     return await withTenantStore(ctx, async () => {
       correlationId = ctx.correlationId;
-      const counts = await navCountsService.getCounts(ctx);
+      const params = new URL(req.url).searchParams;
+      const counts = await navCountsService.getCounts(ctx, {
+        list: params.get("list"),
+        siteId: params.get("site"),
+      });
       return Response.json(counts, {
         headers: {
           "x-correlation-id": ctx.correlationId,

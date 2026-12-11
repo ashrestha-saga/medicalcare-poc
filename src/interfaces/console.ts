@@ -113,6 +113,18 @@ export interface CreateClinicResult {
   };
 }
 
+/** Due-date auto-assign as seen from a management contract. */
+export interface ConsoleClinicAutoAssignDTO {
+  enabled: boolean;
+  horizonDays: number;
+  /** Partner's ExecutorOrg is Tenant.defaultExecutorOrgId. */
+  defaultIsUs: boolean;
+  /** Partner may save (enable/claim when live, or disable/horizon when own/vacant). */
+  canManage: boolean;
+  /** Name of current default executor when enabled and not us (claim warning). */
+  ownerExecutorName: string | null;
+}
+
 export interface ConsoleClinicDetailDTO extends ConsoleClinicDTO {
   suspendedAt: string | null;
   terminatedAt: string | null;
@@ -130,6 +142,8 @@ export interface ConsoleClinicDetailDTO extends ConsoleClinicDTO {
   staff: ConsoleClinicStaffRowDTO[];
   /** Open/recent service requests in this tenant. */
   assignments: ConsoleRequestRowDTO[];
+  /** Due-date auto-assign for this clinic (partner-managed). */
+  autoAssign: ConsoleClinicAutoAssignDTO;
 }
 
 export interface ConsoleClinicStaffRowDTO {
@@ -168,6 +182,8 @@ export interface ConsoleDutyRowDTO {
   dueAt: string | null;
   confidence: string;
   overdue: boolean;
+  /** Open board request for this duty, if any — Actions shows Open link instead of Create. */
+  openRequestReference: string | null;
 }
 
 export interface ConsoleDutyListDTO {

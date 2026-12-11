@@ -4,7 +4,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import type { InspectionStepDraft, InspectionStepResultDTO } from "@/interfaces/pruefpartner";
-import { protocolChecklist, type ProtocolGateId } from "@/components/hooks/inspect/inspectionProtocolHelpers";
+import {
+  draftFromMeasuredValue,
+  isMeasurementStep,
+  liveStepLimitStatus,
+  protocolChecklist,
+  type ProtocolGateId,
+} from "@/components/hooks/inspect/inspectionProtocolHelpers";
 import { useInspectionProtocol } from "@/components/hooks/inspect/useInspectionProtocol";
 import { BarcodeCapture } from "@/components/features/shared/barcode-capture";
 import { FollowUpCard } from "@/components/features/inspect/FollowUpCard";
@@ -559,16 +565,38 @@ function ProtocolCloseout({
         </div>
       </section>
 
-      <section className="pp-card">
-        <h4>{t("defectsTitle")}</h4>
+      <section className="pp-card" data-testid="inspect-defects">
+        <h4>
+          {t("defectsTitle")}
+          {p.result === "passed_with_conditions" || p.result === "failed" ? (
+            <span className="text-destructive"> *</span>
+          ) : null}
+        </h4>
         <div className="pp-card__body">
+          {p.result === "passed_with_conditions" ? (
+            <p className="pp-hint mb-2">{t("conditionsNoteHint")}</p>
+          ) : null}
+          {p.result === "failed" ? (
+            <p className="pp-hint mb-2">{t("failedNoteHint")}</p>
+          ) : null}
           <textarea
             className="pp-textarea"
             rows={3}
             value={p.defects}
             onChange={(e) => p.setDefects(e.target.value)}
-            placeholder={t("defectsPlaceholder")}
+            placeholder={
+              p.result === "passed_with_conditions"
+                ? t("conditionsNotePlaceholder")
+                : t("defectsPlaceholder")
+            }
+            aria-invalid={Boolean(p.fieldErrors.note)}
+            data-testid="inspect-defects-note"
           />
+          {p.fieldErrors.note ? (
+            <p className="pp-fail-line mt-2" data-testid="inspect-defects-error">
+              {p.fieldErrors.note}
+            </p>
+          ) : null}
         </div>
       </section>
 
@@ -849,9 +877,11 @@ function StepRow({
   const rating = draft?.rating ?? null;
   const measurePlaceholder =
     step.inputKind === "number" ? tRep("numberPlaceholder") : t("stepMeasure");
-  const outsideLimit = step.withinLimit === false;
+  const limitStatus = liveStepLimitStatus(step, draft);
+  const outsideLimit = limitStatus.outsideLimit;
+  const withinLimit = limitStatus.withinLimit === true;
   const isDefect = rating === "defect" || step.confirmed === false;
-  const failed = isDefect;
+  const failed = isDefect || outsideLimit;
   /** Red wash: fail rating or over-limit measurement. */
   const highlightFail = isDefect || outsideLimit;
   const photoCount = step.photoCount ?? 0;
@@ -860,6 +890,7 @@ function StepRow({
   const overrideText = draft?.limitOverrideReason ?? "";
   const [noPhotoMode, setNoPhotoMode] = useState(() => Boolean(reasonText.trim()) && !hasPhoto);
   const okBlocked = outsideLimit && !overrideText.trim();
+  const showMeasureInput = isMeasurementStep(step);
   const selectOptions: string[] = (() => {
     const raw = step.optionsJson;
     if (Array.isArray(raw)) return raw.map((o) => String(o));
@@ -896,10 +927,10 @@ function StepRow({
         {step.triggerNote ? <p className="pp-trigger">{step.triggerNote}</p> : null}
         {outsideLimit ? (
           <p className="pp-flag">{t("outsideLimit")}</p>
-        ) : step.withinLimit === true ? (
+        ) : withinLimit ? (
           <p className="pp-ok-line">{t("withinLimit")}</p>
         ) : null}
-        {step.baselineFlag ? <p className="pp-flag">{t("baselineFlag")}</p> : null}
+        {limitStatus.baselineFlag ? <p className="pp-flag">{t("baselineFlag")}</p> : null}
         {!step.baselineValue &&
         (step.comparedToBaseline || step.limitSource === "baseline") ? (
           <p className="pp-trigger">{t("noBaselineRecorded")}</p>
@@ -910,15 +941,16 @@ function StepRow({
         className="pp-step__measure"
         data-invalid={outsideLimit ? "1" : "0"}
       >
-        {step.isMeasurement || step.inputKind === "measurement" || step.inputKind === "number" ? (
+        {showMeasureInput ? (
           <>
             <Input
               value={draft?.measuredValue ?? ""}
-              onChange={(e) => onChange({ measuredValue: e.target.value })}
+              onChange={(e) => onChange(draftFromMeasuredValue(step, e.target.value))}
               placeholder={measurePlaceholder}
               aria-label={measurePlaceholder}
               aria-invalid={outsideLimit}
               disabled={!visitStarted}
+              data-testid="inspect-step-measure"
             />
             {step.unit ? <span className="pp-unit">{step.unit}</span> : null}
           </>

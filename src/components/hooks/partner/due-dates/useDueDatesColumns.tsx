@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import Link from "next/link";
 import type { ColumnDef } from "@tanstack/react-table";
 import { ChevronsUpDown } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -120,19 +121,35 @@ export function useDueDatesColumns(opts?: {
             {
               id: "actions",
               header: () => <span className="text-xs">{t("colActions")}</span>,
-              cell: ({ row }: { row: { original: ConsoleDutyRowDTO } }) => (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={opts.assigningId === row.original.dutyId}
-                  onClick={() => opts.onAssign?.(row.original.dutyId)}
-                >
-                  {opts.assigningId === row.original.dutyId
-                    ? t("dueDatesAssigning")
-                    : t("dueDatesAssign")}
-                </Button>
-              ),
+              cell: ({ row }: { row: { original: ConsoleDutyRowDTO } }) => {
+                const openRef = row.original.openRequestReference;
+                if (openRef) {
+                  return (
+                    <Button type="button" size="sm" variant="outline" asChild>
+                      <Link
+                        href={`/partner/orders/${encodeURIComponent(openRef)}`}
+                        data-testid={`due-dates-open-${row.original.dutyId}`}
+                      >
+                        {t("dueDatesOpenOrder", { reference: openRef })}
+                      </Link>
+                    </Button>
+                  );
+                }
+                return (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={opts.assigningId === row.original.dutyId}
+                    onClick={() => opts.onAssign?.(row.original.dutyId)}
+                    data-testid={`due-dates-assign-${row.original.dutyId}`}
+                  >
+                    {opts.assigningId === row.original.dutyId
+                      ? t("dueDatesAssigning")
+                      : t("dueDatesAssign")}
+                  </Button>
+                );
+              },
             } satisfies ColumnDef<ConsoleDutyRowDTO>,
           ]
         : []),

@@ -360,19 +360,41 @@ export const createAuthorityInspectionSchema = z.object({
 });
 export type CreateAuthorityInspectionInput = z.infer<typeof createAuthorityInspectionSchema>;
 
+/** Protocol, fee and legal basis arrive days to weeks after the visit. */
+export const updateAuthorityInspectionSchema = z
+  .object({
+    authorityName: z.string().trim().min(1),
+    siteId: z.string().nullable(),
+    legalBasis: z.string().nullable(),
+    announcedAt: dateOnly.nullable(),
+    visitedAt: dateOnly,
+    protocolReceivedAt: dateOnly.nullable(),
+    protocolRef: z.string().nullable(),
+    feeEur: z.number().nonnegative().nullable(),
+    note: z.string().nullable(),
+  })
+  .partial();
+export type UpdateAuthorityInspectionInput = z.infer<typeof updateAuthorityInspectionSchema>;
+
 export const createAuthorityFindingSchema = z.object({
-  itemNo: z.string().optional().nullable(),
-  description: z.string().min(1),
+  itemNo: z.string().trim().min(1),
+  description: z.string().trim().min(1),
   legalBasis: z.string().optional().nullable(),
-  dueAt: dateOnly.optional().nullable(),
+  /** Set by the authority in the protocol — never derived. */
+  dueAt: dateOnly,
   deviceInstanceId: z.string().optional().nullable(),
+  /** Inventory number; resolved server-side to deviceInstanceId. */
+  deviceCode: z.string().trim().optional().nullable(),
 });
 export type CreateAuthorityFindingInput = z.infer<typeof createAuthorityFindingSchema>;
 
 export const remediateFindingSchema = z.object({
-  remediationNote: z.string().min(1),
+  remediationNote: z.string().trim().min(1),
   remediatedAt: dateOnly,
   evidenceBlobId: z.string().optional().nullable(),
+  /** Proof file as data URL; stored as AttachmentBlob and linked as evidence. */
+  evidenceDataUrl: z.string().trim().max(8_000_000).optional().nullable(),
+  evidenceFileName: z.string().trim().max(255).optional().nullable(),
   /** When set, creates AuthorityNotification (finding_remediation). */
   notifyRecipient: z.string().optional().nullable(),
 });
@@ -450,6 +472,8 @@ export const openDisclosureSchema = z.object({
   expiresAt: z.string().min(1).optional(),
   durationMinutes: z.number().int().min(15).max(720).optional().default(240),
   audience: z.string().min(1),
+  /** Inspector / authority officer present at the visit. */
+  inspectorName: z.string().min(1),
   purpose: z.string().optional().nullable(),
   scope: z.array(z.string()).min(1),
   siteId: z.string().optional().nullable(),
@@ -477,7 +501,11 @@ export type DiscloseResourceInput = z.infer<typeof discloseResourceSchema>;
 
 export const setReadinessSchema = z.object({
   externalReady: z.boolean(),
-  documentRef: z.string().optional().nullable(),
+  documentRef: z.string().max(2000).optional().nullable(),
+  /** New proof document (data URL); replaces any previous one. */
+  documentDataUrl: z.string().max(8 * 1024 * 1024).optional(),
+  documentFileName: z.string().max(255).optional(),
+  removeDocument: z.boolean().optional(),
 });
 export type SetReadinessInput = z.infer<typeof setReadinessSchema>;
 

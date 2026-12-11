@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { NavCountsResponse } from "@/constants/navCounts";
+import {
+  authorityNavCountsQuery,
+  readAuthorityNavPreference,
+} from "@/lib/authority/authorityNavPreference";
 import { api } from "@/lib/http/apiClient";
 import { useActingTenantStore } from "@/store/actingTenantStore";
 
@@ -13,6 +17,7 @@ export function useNavCounts(enabled: boolean) {
   const actingTenantId = useActingTenantStore((s) => s.tenantId);
   const lastFetchedAt = useRef(0);
   const lastTenant = useRef(actingTenantId);
+  const lastQuery = useRef("");
 
   const refresh = useCallback(
     (force = false) => {
@@ -23,8 +28,13 @@ export function useNavCounts(enabled: boolean) {
       }
       const tenantChanged = lastTenant.current !== actingTenantId;
       lastTenant.current = actingTenantId;
-      if (!force && !tenantChanged && Date.now() - lastFetchedAt.current < POLL_MS) return;
-      void api<NavCountsResponse>("/api/nav/counts")
+      const qs = authorityNavCountsQuery(readAuthorityNavPreference());
+      const queryChanged = lastQuery.current !== qs;
+      lastQuery.current = qs;
+      if (!force && !tenantChanged && !queryChanged && Date.now() - lastFetchedAt.current < POLL_MS) {
+        return;
+      }
+      void api<NavCountsResponse>(`/api/nav/counts${qs}`)
         .then((next) => {
           setCounts(next);
           lastFetchedAt.current = Date.now();

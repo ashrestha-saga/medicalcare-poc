@@ -148,6 +148,7 @@ export function useCustomerDetail(contractId: string) {
     scope,
     toggleScope,
     save,
+    load,
     lifecycle,
     setStaffAssigned,
     openBackoffice,

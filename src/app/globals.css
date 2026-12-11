@@ -3501,7 +3501,8 @@ button.pp-nav .nv-band,
 
 .pp-step__measure[data-invalid="1"] input {
   border-color: var(--inspect-danger);
-  background: #fff;
+  background: color-mix(in srgb, var(--inspect-danger) 12%, var(--card));
+  color: var(--foreground);
 }
 
 .pp-unit {

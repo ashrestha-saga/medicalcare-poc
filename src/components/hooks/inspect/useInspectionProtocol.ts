@@ -43,6 +43,7 @@ type FieldErrors = {
   noPhotoReason?: string;
   labelNumber?: string;
   labelNextDue?: string;
+  note?: string;
   general?: string;
 };
 
@@ -55,6 +56,7 @@ function fieldFromApiError(e: unknown): FieldErrors {
   if (field === "noPhotoReason") return { noPhotoReason: e.message };
   if (field === "labelNumber") return { labelNumber: e.message };
   if (field === "labelNextDue") return { labelNextDue: e.message };
+  if (field === "note") return { note: e.message };
   return { general: e.message };
 }
 
@@ -533,6 +535,13 @@ export function useInspectionProtocol(reference: string) {
         toast.error(t("traceabilityHint"));
         return;
       }
+    }
+    const noteRequired =
+      result === "passed_with_conditions" || result === "failed";
+    if (noteRequired && !defects.trim()) {
+      setFieldErrors({ note: t("conditionsNoteRequired") });
+      toast.error(t("conditionsNoteRequired"));
+      return;
     }
     setBusy(true);
     setFieldErrors({});

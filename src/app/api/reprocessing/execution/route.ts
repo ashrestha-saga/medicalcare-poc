@@ -3,8 +3,9 @@ import { errorResponse } from "@/lib/errors";
 import { reprocessingEvidenceService } from "@/services/reprocessingEvidence/reprocessingEvidenceService";
 
 /**
- * GET /api/reprocessing/execution?scope=equipment|water,chemistry|sterile_storage&day=YYYY-MM-DD
+ * GET /api/reprocessing/execution?scope=equipment|water,chemistry|sterile_storage&day=&site=
  * Daily execution status per device (equipment) or per site (water/sterile).
+ * Optional `site` limits equipment to that building / water·sterile to that site row.
  */
 export async function GET(req: Request) {
   let correlationId: string | undefined;
@@ -19,7 +20,12 @@ export async function GET(req: Request) {
         .map((s) => s.trim())
         .filter(Boolean);
       const day = params.get("day") ?? undefined;
-      const execution = await reprocessingEvidenceService.listExecution(ctx, { scopes, day });
+      const siteId = params.get("site");
+      const execution = await reprocessingEvidenceService.listExecution(ctx, {
+        scopes,
+        day,
+        siteId,
+      });
       return Response.json(execution, {
         headers: { "x-correlation-id": ctx.correlationId },
       });

@@ -18,9 +18,10 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/Loading";
 import { usePermissions } from "@/lib/providers/PermissionProvider";
 import { useQueryParam, useSyncQueryParams } from "@/lib/navigation/searchParams";
-import { api } from "@/lib/http/apiClient";
+import { api, ApiError } from "@/lib/http/apiClient";
 import type { SetupProgressDTO, SetupStepDTO } from "@/interfaces/setup";
-import type { ConsoleClinicDetailDTO } from "@/interfaces/console";
+import type { ConsoleClinicAutoAssignDTO, ConsoleClinicDetailDTO } from "@/interfaces/console";
+import { toast } from "@/store/toastStore";
 import { cn } from "@/lib/utils";
 
 const SCOPE_KEYS: Record<
@@ -110,6 +111,9 @@ function CustomerDetailBody({ contractId }: { contractId: string }) {
   const [setup, setSetup] = useState<SetupProgressDTO | null>(null);
   const [setupLive, setSetupLive] = useState(true);
   const [setupLoading, setSetupLoading] = useState(false);
+  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [autoHorizon, setAutoHorizon] = useState("7");
+  const [autoBusy, setAutoBusy] = useState(false);
 
   const {
     clinic,
@@ -129,6 +133,7 @@ function CustomerDetailBody({ contractId }: { contractId: string }) {
     scope,
     toggleScope,
     save,
+    load,
     lifecycle,
     setStaffAssigned,
     openBackoffice,
@@ -138,6 +143,13 @@ function CustomerDetailBody({ contractId }: { contractId: string }) {
   useEffect(() => {
     setTabState(parseTab(tabParam));
   }, [tabParam]);
+
+  useEffect(() => {
+    const aa = clinic?.autoAssign;
+    if (!aa) return;
+    setAutoEnabled(aa.enabled);
+    setAutoHorizon(String(aa.horizonDays));
+  }, [clinic?.autoAssign]);
 
   const setTab = (next: DetailTab) => {
     setTabState(next);
@@ -394,6 +406,117 @@ function CustomerDetailBody({ contractId }: { contractId: string }) {
                       ))}
                     </div>
                     <p className="mt-2 text-xs text-muted-foreground">{t("fieldScopeRightsHint")}</p>
+                  </div>
+                  <div
+                    className="sm:col-span-2 space-y-3 rounded-md border border-border/80 p-3"
+                    data-testid="contract-auto-assign"
+                  >
+                    <div>
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        {t("autoAssignTitle")}
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">{t("autoAssignIntro")}</p>
+                    </div>
+                    {clinic.autoAssign.ownerExecutorName ? (
+                      <Alert>
+                        <AlertDescription>
+                          {t("autoAssignOwnerHint", { name: clinic.autoAssign.ownerExecutorName })}
+                        </AlertDescription>
+                      </Alert>
+                    ) : null}
+                    {clinic.autoAssign.defaultIsUs && clinic.autoAssign.enabled ? (
+                      <p className="text-xs text-muted-foreground">{t("autoAssignWeAreDefault")}</p>
+                    ) : null}
+                    {!clinic.live && !clinic.autoAssign.enabled ? (
+                      <p className="text-xs text-amber-700 dark:text-amber-400">{t("autoAssignNotLive")}</p>
+                    ) : null}
+                    {!scope.includes("due-dates") ? (
+                      <p className="text-xs text-muted-foreground">{t("autoAssignScopeHint")}</p>
+                    ) : null}
+                    <label className="flex items-start gap-3 text-sm">
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={autoEnabled}
+                        disabled={
+                          !canUpdate ||
+                          autoBusy ||
+                          busy ||
+                          !clinic.autoAssign.canManage ||
+                          Boolean(clinic.terminatedAt) ||
+                          (!clinic.live && !autoEnabled)
+                        }
+                        onCheckedChange={(v) => setAutoEnabled(v === true)}
+                        data-testid="contract-auto-assign-enabled"
+                      />
+                      <span>{t("autoAssignEnabled")}</span>
+                    </label>
+                    <div className="grid max-w-xs gap-1.5">
+                      <Label htmlFor="contract-auto-horizon" className="text-xs">
+                        {t("autoAssignHorizon")}
+                      </Label>
+                      <Input
+                        id="contract-auto-horizon"
+                        type="number"
+                        min={0}
+                        max={90}
+                        value={autoHorizon}
+                        disabled={
+                          !canUpdate ||
+                          autoBusy ||
+                          busy ||
+                          !clinic.autoAssign.canManage ||
+                          Boolean(clinic.terminatedAt)
+                        }
+                        onChange={(e) => setAutoHorizon(e.target.value)}
+                        data-testid="contract-auto-assign-horizon"
+                      />
+                      <p className="text-xs text-muted-foreground">{t("autoAssignHorizonHint")}</p>
+                    </div>
+                    {canUpdate && clinic.autoAssign.canManage && !clinic.terminatedAt ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={autoBusy || busy}
+                        data-testid="contract-auto-assign-save"
+                        onClick={() => {
+                          const horizon = Number(autoHorizon);
+                          if (!Number.isFinite(horizon) || horizon < 0 || horizon > 90) {
+                            toast.error(t("autoAssignHorizonHint"));
+                            return;
+                          }
+                          if (autoEnabled && !clinic.live) {
+                            toast.error(t("autoAssignNotLive"));
+                            return;
+                          }
+                          setAutoBusy(true);
+                          void api<{ autoAssign: ConsoleClinicAutoAssignDTO }>(
+                            `/api/partner/clinics/${contractId}/auto-assign`,
+                            {
+                              method: "PATCH",
+                              body: JSON.stringify({
+                                enabled: autoEnabled,
+                                horizonDays: Math.floor(horizon),
+                              }),
+                            },
+                          )
+                            .then(async (res) => {
+                              setAutoEnabled(res.autoAssign.enabled);
+                              setAutoHorizon(String(res.autoAssign.horizonDays));
+                              toast.success(t("autoAssignSaved"));
+                              await load();
+                            })
+                            .catch((e) => {
+                              toast.error(
+                                e instanceof ApiError ? e.message : t("autoAssignSaveFailed"),
+                              );
+                            })
+                            .finally(() => setAutoBusy(false));
+                        }}
+                      >
+                        {autoBusy ? tCommon("loading") : t("autoAssignSave")}
+                      </Button>
+                    ) : null}
                   </div>
                   <div className="grid gap-1.5 sm:col-span-2">
                     <Label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">

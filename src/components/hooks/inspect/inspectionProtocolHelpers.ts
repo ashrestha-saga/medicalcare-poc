@@ -1,4 +1,5 @@
 import type { InspectionStepDraft, InspectionStepResultDTO } from "@/interfaces/pruefpartner";
+import { evaluateMeasurement } from "@/services/pruefpartner/limitEvaluationService";
 
 function noteFromValueJson(valueJson: unknown): string | null {
   if (valueJson == null) return null;
@@ -146,6 +147,83 @@ export function signatureKindsSatisfied(
   return inspectorOk && institutionOk;
 }
 
+/** True for steps that take a numeric measurement against a limit. */
+export function isMeasurementStep(step: Pick<InspectionStepResultDTO, "isMeasurement" | "inputKind">): boolean {
+  return Boolean(
+    step.isMeasurement || step.inputKind === "measurement" || step.inputKind === "number",
+  );
+}
+
+/**
+ * Live limit status from the draft value (falls back to saved step fields).
+ * Used so correcting an out-of-limit value unlocks Pass without waiting for Save draft.
+ */
+export function liveStepLimitStatus(
+  step: InspectionStepResultDTO,
+  draft?: InspectionStepDraft[string],
+): { withinLimit: boolean | null; outsideLimit: boolean; baselineFlag: boolean } {
+  const measured = (draft?.measuredValue ?? step.measuredValue ?? "").trim();
+  if (isMeasurementStep(step) && measured) {
+    const ev = evaluateMeasurement({
+      measuredValue: measured,
+      limitText: step.limitText,
+      baselineValue: step.baselineValue,
+      comparedToBaseline: step.comparedToBaseline,
+    });
+    return {
+      withinLimit: ev.withinLimit,
+      outsideLimit: ev.withinLimit === false,
+      baselineFlag: ev.baselineFlag,
+    };
+  }
+  return {
+    withinLimit: step.withinLimit,
+    outsideLimit: step.withinLimit === false,
+    baselineFlag: Boolean(step.baselineFlag),
+  };
+}
+
+/** Draft patch when a measurement value changes — auto pass/fail from limit. */
+export function draftFromMeasuredValue(
+  step: InspectionStepResultDTO,
+  measuredValue: string,
+): InspectionStepDraft[string] {
+  const trimmed = measuredValue.trim();
+  if (!trimmed) {
+    return {
+      measuredValue,
+      rating: null,
+      confirmed: null,
+      limitOverrideReason: null,
+    };
+  }
+  const ev = evaluateMeasurement({
+    measuredValue: trimmed,
+    limitText: step.limitText,
+    baselineValue: step.baselineValue,
+    comparedToBaseline: step.comparedToBaseline,
+  });
+  if (ev.withinLimit === true) {
+    return {
+      measuredValue,
+      rating: "ok",
+      confirmed: true,
+      limitOverrideReason: null,
+      noPhotoReason: null,
+      mpsbHint: false,
+      mpsbText: null,
+    };
+  }
+  if (ev.withinLimit === false) {
+    return {
+      measuredValue,
+      rating: "defect",
+      confirmed: false,
+    };
+  }
+  return { measuredValue };
+}
+
 export function failedStepsMissingEvidence(
   steps: InspectionStepResultDTO[],
   draft: InspectionStepDraft,
@@ -153,8 +231,12 @@ export function failedStepsMissingEvidence(
   return steps
     .filter((s) => {
       const d = draft[s.stepId];
+      const limit = liveStepLimitStatus(s, d);
+      // Prefer draft rating; live limit so a corrected value clears evidence demand.
       const failed =
-        d?.rating === "defect" || s.confirmed === false || s.withinLimit === false;
+        d?.rating === "defect" ||
+        (d?.rating == null && s.confirmed === false) ||
+        limit.outsideLimit;
       if (!failed) return false;
       const reason = (d?.noPhotoReason ?? s.noPhotoReason)?.trim();
       const photos = s.photoCount ?? 0;

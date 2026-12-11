@@ -14,6 +14,11 @@ import type {
   PreparationListDTO,
 } from "@/interfaces";
 import { ACTING_TENANT_HEADER, CORRELATION_HEADER } from "@/constants/session";
+import { writeAuthorityNavPreference } from "@/lib/authority/authorityNavPreference";
+import {
+  isDossierPdfStale,
+  writeDossierPdfFingerprint,
+} from "@/lib/authority/dossierPdfFingerprint";
 import { api, ApiError, newClientId } from "@/lib/http/apiClient";
 import { useQueryParam, useSyncQueryParams } from "@/lib/navigation/searchParams";
 import { usePermissions } from "@/lib/providers/PermissionProvider";
@@ -32,6 +37,14 @@ export type FindingFilter =
 
 /** Legacy aliases kept for deep links from older tiles. */
 export type BegehMode = "vorbereitung" | "begehung";
+
+export type ReadinessSubmit = {
+  externalReady: boolean;
+  documentRef?: string | null;
+  documentDataUrl?: string;
+  documentFileName?: string;
+  removeDocument?: boolean;
+};
 
 function parseTab(raw: string | null): BegehTab {
   if (raw === "begehungen" || raw === "befunde" || raw === "findings") return "begehungen";
@@ -140,6 +153,10 @@ export function useAuthorityList() {
 
   const activeListCode = resolvedListParam ?? checklists[0]?.code ?? "CL-MP-DE";
 
+  useEffect(() => {
+    writeAuthorityNavPreference({ list: activeListCode, siteId: siteParam });
+  }, [activeListCode, siteParam]);
+
   const refresh = useCallback(async () => {
     if (!canView) {
       setLoading(false);
@@ -159,7 +176,7 @@ export function useAuthorityList() {
         api<{ sessions: DisclosureSessionDTO[] }>("/api/authority/disclosure"),
         api<{ checklists: ChecklistPrepDTO[] }>("/api/authority/prep"),
         api<AuthorityOverviewDTO>(`/api/authority/overview?list=${listQs}${siteQs}`),
-        api<PreparationListDTO>(`/api/authority/preparation?list=${listQs}`),
+        api<PreparationListDTO>(`/api/authority/preparation?list=${listQs}${siteQs}`),
       ]);
       setInspections(i.inspections);
       setFindings(f.findings);
@@ -180,38 +197,20 @@ export function useAuthorityList() {
     void refresh();
   }, [refresh]);
 
-  // Land on authority work with findings: pick the checklist with most open findings, then open them.
+  // Without an explicit list, land on the checklist that has the most open findings.
+  // The tab stays on Preparation — the red "open findings" tile is one click away.
   const landedRef = useRef(false);
   useEffect(() => {
     if (landedRef.current || loading || !overview) return;
     if (checklists.length === 0 || overviewCode !== activeListCode) return;
     landedRef.current = true;
-    const hasExplicitTab = Boolean(tabParam || sectionParam || filterParam);
+    if (resolvedListParam) return;
     let best = { code: activeListCode, open: overview.findingsOpen };
-    if (!resolvedListParam) {
-      for (const o of overview.otherLists) {
-        if (o.open > best.open) best = { code: o.checklistCode, open: o.open };
-      }
+    for (const o of overview.otherLists) {
+      if (o.open > best.open) best = { code: o.checklistCode, open: o.open };
     }
-    if (best.code !== activeListCode && best.open > 0) {
-      sync({ list: best.code, ...(hasExplicitTab ? {} : { tab: "begehungen", filter: "offen" }) });
-      return;
-    }
-    if (!hasExplicitTab && overview.findingsOpen > 0) {
-      sync({ tab: "begehungen", filter: "offen" });
-    }
-  }, [
-    loading,
-    overview,
-    overviewCode,
-    checklists,
-    activeListCode,
-    resolvedListParam,
-    tabParam,
-    sectionParam,
-    filterParam,
-    sync,
-  ]);
+    if (best.code !== activeListCode && best.open > 0) sync({ list: best.code });
+  }, [loading, overview, overviewCode, checklists, activeListCode, resolvedListParam, sync]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.active) ?? null,
@@ -219,14 +218,19 @@ export function useAuthorityList() {
   );
 
   const remediate = useCallback(
-    async (id: string, remediationNote: string, opts?: { notifyRecipient?: string | null }) => {
+    async (
+      id: string,
+      input: {
+        remediationNote: string;
+        remediatedAt: string;
+        evidenceDataUrl?: string | null;
+        evidenceFileName?: string | null;
+        notifyRecipient?: string | null;
+      },
+    ) => {
       await api(`/api/authority/findings/${id}/remediate`, {
         method: "POST",
-        body: JSON.stringify({
-          remediationNote,
-          remediatedAt: new Date().toISOString().slice(0, 10),
-          notifyRecipient: opts?.notifyRecipient ?? null,
-        }),
+        body: JSON.stringify(input),
       });
       toast.success(t("toast.remediated"));
       await refresh();
@@ -263,6 +267,7 @@ export function useAuthorityList() {
       durationMinutes?: number;
       expiresAt?: string;
       audience: string;
+      inspectorName: string;
       purpose?: string | null;
       scope: string[];
       siteId?: string | null;
@@ -316,6 +321,7 @@ export function useAuthorityList() {
   const downloadDossierPdf = useCallback(
     async (opts?: { siteId?: string | null; sections?: string[]; locale?: "de" | "en" }) => {
       const actingTenantId = useActingTenantStore.getState().tenantId;
+      const siteId = opts?.siteId ?? siteParam;
       const res = await fetch("/api/authority/dossier.pdf", {
         method: "POST",
         headers: {
@@ -325,7 +331,7 @@ export function useAuthorityList() {
         },
         body: JSON.stringify({
           list: activeListCode,
-          siteId: opts?.siteId ?? siteParam,
+          siteId,
           sections: opts?.sections,
           locale: opts?.locale ?? "en",
         }),
@@ -339,6 +345,7 @@ export function useAuthorityList() {
           err?.message ?? t("prep.folderPdfFailed"),
         );
       }
+      const sha256 = res.headers.get("X-Export-Sha256");
       const blob = await res.blob();
       const disposition = res.headers.get("content-disposition") ?? "";
       const match = /filename="([^"]+)"/.exec(disposition);
@@ -351,19 +358,43 @@ export function useAuthorityList() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+      const progress = preparation?.progress ?? { ready: 0, gap: 0, external: 0, total: 0 };
+      writeDossierPdfFingerprint({
+        list: activeListCode,
+        siteId: siteId ?? null,
+        sha256,
+        progress,
+        at: new Date().toISOString(),
+      });
       toast.success(t("prep.folderPdfDone"));
     },
-    [activeListCode, siteParam, t],
+    [activeListCode, siteParam, preparation?.progress, t],
   );
 
+  const pdfStale = isDossierPdfStale(activeListCode, siteParam, preparation?.progress);
+
   const setReadiness = useCallback(
-    async (itemId: string, externalReady: boolean, documentRef?: string | null) => {
-      await api(`/api/authority/readiness/${itemId}`, {
-        method: "PUT",
-        body: JSON.stringify({ externalReady, documentRef: documentRef ?? null }),
-      });
-      toast.success(externalReady ? t("toast.readinessSet") : t("toast.readinessCleared"));
+    async (itemId: string, input: ReadinessSubmit): Promise<boolean> => {
+      try {
+        await api(`/api/authority/readiness/${itemId}`, {
+          method: "PUT",
+          body: JSON.stringify(input),
+        });
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : t("toast.actionFailed"));
+        return false;
+      }
+      toast.success(
+        input.documentDataUrl
+          ? t("toast.readinessDocumentUploaded")
+          : input.documentRef !== undefined
+            ? t("toast.readinessRefSaved")
+            : input.externalReady
+              ? t("toast.readinessSet")
+              : t("toast.readinessCleared"),
+      );
       await refresh();
+      return true;
     },
     [refresh, t],
   );
@@ -400,15 +431,36 @@ export function useAuthorityList() {
     [refresh, t],
   );
 
+  const updateInspection = useCallback(
+    async (
+      id: string,
+      input: {
+        protocolReceivedAt?: string | null;
+        protocolRef?: string | null;
+        feeEur?: number | null;
+        legalBasis?: string | null;
+        note?: string | null;
+      },
+    ) => {
+      await api(`/api/authority/inspections/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      });
+      toast.success(t("toast.inspectionUpdated"));
+      await refresh();
+    },
+    [refresh, t],
+  );
+
   const addFinding = useCallback(
     async (
       inspectionId: string,
       input: {
-        itemNo?: string | null;
+        itemNo: string;
         description: string;
         legalBasis?: string | null;
-        dueAt?: string | null;
-        deviceInstanceId?: string | null;
+        dueAt: string;
+        deviceCode?: string | null;
       },
     ) => {
       await api(`/api/authority/inspections/${inspectionId}/findings`, {
@@ -472,6 +524,7 @@ export function useAuthorityList() {
     sessions,
     activeSession,
     preparation,
+    pdfStale,
     overview,
     gaps: preparation?.unmapped.map((u) => ({
       count: u.count,
@@ -495,6 +548,7 @@ export function useAuthorityList() {
     downloadDossierPdf,
     setReadiness,
     createInspection,
+    updateInspection,
     addFinding,
   };
 }

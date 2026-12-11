@@ -222,10 +222,13 @@ export const reprocessingEvidenceService = {
    * Used by dashboard `routine-heute` and `/reprocessing?openToday=1`.
    * Permission is not checked here so the dashboard board can reuse it.
    * Area-scoped callers only see refs relevant to their work areas / sites.
+   * With `siteId`, only evidence of that site counts, and a site without
+   * reprocessing equipment has no open daily checks at all.
    */
   async listOpenDailyChecks(
     ctx: TenantWorkContext,
     scopes?: string[],
+    options: { siteId?: string | null } = {},
   ): Promise<RefReprocessingCheckDTO[]> {
     const areaScope = await getEffectiveAreaScope(ctx);
     if (areaScope.mode === "none") return [];
@@ -241,6 +244,21 @@ export const reprocessingEvidenceService = {
     if (refs.length === 0) return [];
 
     let relevant = refs;
+    const siteId = options.siteId?.trim() || null;
+    if (siteId) {
+      if (!(await this.siteHasReprocessingEquipment(ctx, siteId))) return [];
+      const done = await prisma.reprocessingCheck.findMany({
+        where: {
+          tenantId: ctx.tenantId,
+          performedAt: today,
+          checkCode: { in: refs.map((r) => r.code) },
+          OR: [{ siteId }, { equipmentDevice: { area: { siteId } } }],
+        },
+        select: { checkCode: true },
+      });
+      const doneSet = new Set(done.map((d) => d.checkCode));
+      return refs.filter((r) => !doneSet.has(r.code)).map(mapRef);
+    }
     if (areaScope.mode === "areas") {
       const siteIds = (await getEffectiveSiteIds(ctx)) ?? [];
       const devices = await prisma.deviceInstance.findMany({
@@ -276,9 +294,42 @@ export const reprocessingEvidenceService = {
     return relevant.filter((r) => !doneSet.has(r.code)).map(mapRef);
   },
 
-  async countOpenDailyChecks(ctx: TenantWorkContext, scopes?: string[]): Promise<number> {
-    const open = await this.listOpenDailyChecks(ctx, scopes);
+  async countOpenDailyChecks(
+    ctx: TenantWorkContext,
+    scopes?: string[],
+    options: { siteId?: string | null } = {},
+  ): Promise<number> {
+    const open = await this.listOpenDailyChecks(ctx, scopes, options);
     return open.length;
+  },
+
+  /** True when the site has at least one active reprocessing device within the caller's area scope. */
+  async siteHasReprocessingEquipment(ctx: TenantWorkContext, siteId: string): Promise<boolean> {
+    const areaScope = await getEffectiveAreaScope(ctx);
+    if (areaScope.mode === "none") return false;
+    const devices = await prisma.deviceInstance.findMany({
+      where: {
+        tenantId: ctx.tenantId,
+        state: { not: "retired" },
+        area: { siteId },
+        ...(areaScope.mode === "areas" ? { areaId: { in: areaScope.areaIds } } : {}),
+      },
+      select: { productKindCode: true, characteristicsJson: true },
+      take: 500,
+    });
+    return devices.some(isReprocessingEquipmentDevice);
+  },
+
+  /**
+   * Subjects (devices or sites) still open or partial today — same number as
+   * the execution-lens KPI. No permission check so authority prep can reuse it.
+   */
+  async countOpenExecutionSubjects(
+    ctx: TenantWorkContext,
+    query: { scopes: string[]; siteId?: string | null },
+  ): Promise<number> {
+    const result = await this.listExecution(ctx, query, { enforcePermission: false });
+    return result.items.filter((i) => i.status === "open" || i.status === "partial").length;
   },
 
   /**
@@ -287,9 +338,12 @@ export const reprocessingEvidenceService = {
    */
   async listExecution(
     ctx: TenantWorkContext,
-    query: { scopes?: string[]; day?: string } = {},
+    query: { scopes?: string[]; day?: string; siteId?: string | null } = {},
+    opts: { enforcePermission?: boolean } = {},
   ): Promise<ReprocessingExecutionResponse> {
-    requirePermission(ctx, "reprocessing:view");
+    if (opts.enforcePermission !== false) {
+      requirePermission(ctx, "reprocessing:view");
+    }
     const areaScope = await getEffectiveAreaScope(ctx);
     if (areaScope.mode === "none") {
       const day = query.day?.slice(0, 10) || isoDate(startOfTodayUtc())!;
@@ -299,6 +353,7 @@ export const reprocessingEvidenceService = {
     const dayStr = query.day?.slice(0, 10) || isoDate(startOfTodayUtc())!;
     const day = new Date(`${dayStr}T00:00:00.000Z`);
     const scopes = query.scopes?.length ? query.scopes : ["equipment"];
+    const filterSiteId = query.siteId?.trim() || null;
     const siteScoped = scopes.some((s) =>
       s === "water" || s === "chemistry" || s === "sterile_storage",
     );
@@ -323,6 +378,7 @@ export const reprocessingEvidenceService = {
         where: {
           tenantId: ctx.tenantId,
           ...(effectiveSiteIds ? { id: { in: effectiveSiteIds } } : {}),
+          ...(filterSiteId ? { id: filterSiteId } : {}),
         },
         select: { id: true, name: true },
         orderBy: { name: "asc" },
@@ -436,7 +492,9 @@ export const reprocessingEvidenceService = {
       orderBy: { inventoryNumber: "asc" },
       take: 500,
     });
-    const equipment = devices.filter(isReprocessingEquipmentDevice);
+    const equipment = devices
+      .filter(isReprocessingEquipmentDevice)
+      .filter((d) => !filterSiteId || d.area?.siteId === filterSiteId);
 
     const equipmentRefs = dailyRefs.filter((r) => r.scope === "equipment");
     // For pure equipment tab, only equipment-scoped daily checks apply in the matrix.

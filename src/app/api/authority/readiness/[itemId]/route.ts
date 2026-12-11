@@ -21,6 +21,8 @@ export async function PUT(
           itemId: row.itemId,
           externalReady: row.externalReady,
           documentRef: row.documentRef,
+          documentBlobId: row.documentBlobId,
+          documentFileName: row.documentFileName,
           checkedBy: row.checkedBy,
           checkedAt: row.checkedAt.toISOString(),
         },

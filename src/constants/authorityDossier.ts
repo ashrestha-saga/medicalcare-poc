@@ -49,6 +49,41 @@ export const DOSSIER_SECTIONS: Record<
   },
 };
 
+/**
+ * App routes that present each dossier section during a disclosure session.
+ * A route outside every scoped section is "outside scope": still reachable,
+ * but flagged in the session log.
+ */
+export const DOSSIER_SECTION_ROUTES: Record<DossierSectionKey, readonly string[]> = {
+  deckblatt: [],
+  bestandsverzeichnis: ["/devices", "/locations"],
+  medizinproduktebuch: ["/devices", "/device-book"],
+  nachweise: ["/devices", "/due-dates"],
+  einweisungen: ["/training"],
+  pruefungen: ["/due-dates", "/duties", "/constancy-cadence"],
+  aufbereitung: ["/reprocessing"],
+  meldewesen: ["/incidents", "/field-safety"],
+  hygiene: ["/reprocessing"],
+  arbeitsschutz: ["/duties/dguv-determination", "/training"],
+  strahlenschutz: ["/constancy-cadence", "/radiation"],
+};
+
+/** The operator's own control page is always part of the session. */
+const SESSION_ALWAYS_IN_SCOPE = ["/authority"];
+
+function matchesRoute(pathname: string, route: string): boolean {
+  return pathname === route || pathname.startsWith(`${route}/`);
+}
+
+export function isRouteInSessionScope(pathname: string, scope: readonly string[]): boolean {
+  if (SESSION_ALWAYS_IN_SCOPE.some((r) => matchesRoute(pathname, r))) return true;
+  return scope.some(
+    (key) =>
+      isDossierSectionKey(key) &&
+      DOSSIER_SECTION_ROUTES[key].some((r) => matchesRoute(pathname, r)),
+  );
+}
+
 export function isDossierSectionKey(value: string | null | undefined): value is DossierSectionKey {
   return Boolean(value && (DOSSIER_SECTION_KEYS as readonly string[]).includes(value));
 }

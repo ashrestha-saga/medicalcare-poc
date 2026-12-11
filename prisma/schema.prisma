@@ -2102,6 +2102,7 @@ model AttachmentBlob {
   externalCertificates ServiceRequest[]  @relation("ExternalCertificate")
   visitInstitutionSignatures ServiceVisit[] @relation("VisitInstitutionSignature")
   inspectionReports  InspectionRun[]     @relation("InspectionReport")
+  checklistReadinessDocuments ChecklistItemReadiness[] @relation("ReadinessDocument")
 
   @@index([tenantId])
   @@index([tenantId, sha256])
@@ -3519,8 +3520,10 @@ model DisclosureSession {
   /// Harte Grenze. Nach Ablauf ist die Sitzung zu, ohne Zutun.
   expiresAt     DateTime
   closedAt      DateTime?
-  /// Für wen offengelegt wird, in Worten des Betreibers.
+  /// Authority body shown to (e.g. Gesundheitsamt Köln).
   audience      String
+  /// Inspector / authority officer present at the visit.
+  inspectorName String   @default("")
   purpose       String?  @db.Text
   /// Welche Teile der Mappe freigegeben sind. JSON string[] der
   /// Abschnittsschlüssel, damit der Umfang nachweisbar bleibt.
@@ -3530,7 +3533,7 @@ model DisclosureSession {
   site          Site?    @relation(fields: [siteId], references: [id])
   checklistCode String?
   checklist     RefAuthorityChecklist? @relation(fields: [checklistCode], references: [code])
-  /// Free text: attendees for the authority and for us.
+  /// Other attendees (clinic side and further authority staff).
   participants  String?  @db.Text
   autoClosed    Boolean  @default(false)
   /// Verknüpfung in das Prüfprotokoll: jeder Aufruf während der Sitzung
@@ -3554,6 +3557,10 @@ model ChecklistItemReadiness {
   externalReady   Boolean  @default(false)
   /// Shelf, folder, DMS link — free text.
   documentRef     String?  @db.Text
+  /// Uploaded proof document; required before externalReady can be set.
+  documentBlobId  String?
+  documentBlob    AttachmentBlob? @relation("ReadinessDocument", fields: [documentBlobId], references: [id])
+  documentFileName String?
   checkedBy       String
   checkedByUserId String?
   checkedByUser   User?    @relation("ReadinessChecker", fields: [checkedByUserId], references: [id])
@@ -3562,6 +3569,7 @@ model ChecklistItemReadiness {
   @@unique([tenantId, itemId])
   @@index([tenantId])
   @@index([checkedByUserId])
+  @@index([documentBlobId])
 }
 
 // ===========================================================================
